@@ -4,9 +4,12 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -163,9 +166,46 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (bubble == null) { failure("当前 QQ 未找到红包气泡控件"); drain(); return }
         active = a
         a.deadline = now + 20_000
-        // 只点击红包气泡本身，不沿父链点击头像、复读或其他消息控件。
-        if (!bubble.isClickable || !bubble.performClick()) { finish(a, "当前 QQ 红包气泡暂不支持自动点击"); return }
+        if (!tapBubble(bubble)) { finish(a, "当前 QQ 红包气泡未响应短按，需核对 QQ 版本"); return }
         handler.postDelayed(pollTask, 350)
+    }
+
+    private fun tapBubble(bubble: View): Boolean {
+        if (!bubble.isEnabled || !bubble.isAttachedToWindow || !bubble.hasWindowFocus()) return false
+        val visible = Rect()
+        if (!bubble.getGlobalVisibleRect(visible) || visible.isEmpty) return false
+        if (bubble.hasOnClickListeners() && bubble.performClick()) return true
+        val label = views(bubble).filterIsInstance<TextView>().firstOrNull {
+            it.text.toString().trim() in setOf("QQ红包", "QQ 红包", "普通红包", "拼手气红包", "专属红包")
+        }
+        val labelRect = Rect()
+        if (label != null && label.getGlobalVisibleRect(labelRect)) {
+            if (!visible.intersect(labelRect)) return false
+        }
+        val location = IntArray(2)
+        bubble.getLocationOnScreen(location)
+        val x = visible.exactCenterX()
+        val y = visible.exactCenterY()
+        val downTime = SystemClock.uptimeMillis()
+        fun dispatch(action: Int): Boolean {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
+            return try { bubble.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        // QQ 可在触摸分发中处理气泡手势，此时外层不一定带 OnClickListener。
+        return try {
+            if (dispatch(MotionEvent.ACTION_DOWN)) {
+                dispatch(MotionEvent.ACTION_UP)
+            } else {
+                dispatch(MotionEvent.ACTION_CANCEL)
+                LogUtils.e(TAG, "红包气泡未消费触摸：${bubble.javaClass.name}, clickable=${bubble.isClickable}")
+                false
+            }
+        } catch (error: Throwable) {
+            runCatching { dispatch(MotionEvent.ACTION_CANCEL) }
+            throw error
+        }
     }
 
     private val drainTask = Runnable { safe { drain() } }
