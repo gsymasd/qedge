@@ -1,0 +1,110 @@
+package me.lengyu.qedge.ui.pages.home
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import me.lengyu.qedge.hook.item.chat.AutoRedPacket
+import me.lengyu.qedge.hook.item.chat.RedPacketRules
+import me.lengyu.qedge.ui.components.dialogs.GlassDialog
+import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
+import me.lengyu.qedge.ui.core.theme.QEdgeTheme
+import me.lengyu.qedge.utils.ModuleConfig
+
+@Composable
+internal fun RedPacketSettings() {
+    var enabled by remember { mutableStateOf(AutoRedPacket.enabled()) }
+    var show by remember { mutableStateOf(false) }
+    SettingSwitchItem(
+        title = HomeRowText.AUTO_RED_PACKET,
+        subtitle = "前台当前聊天页的新红包 · 点击设置类型、延迟、回复及黑名单",
+        checked = enabled,
+        onCheckedChange = {
+            enabled = it
+            ModuleConfig.putBoolean(AutoRedPacket.ENABLE, it)
+            AutoRedPacket.settingsChanged()
+        },
+        onClick = { show = true }
+    )
+    if (show) CompositionLocalProvider(LocalHomeSearchQuery provides "") {
+        RedPacketDialog { show = false }
+    }
+}
+
+@Composable
+private fun RedPacketDialog(onDismiss: () -> Unit) {
+    val colors = QEdgeTheme.colors
+    var normal by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.NORMAL, true)) }
+    var exclusive by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.EXCLUSIVE, true)) }
+    var failure by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.FAILURE, true)) }
+    var replyEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.REPLY_ENABLE, false)) }
+    var delay by remember { mutableStateOf(ModuleConfig.getInt(AutoRedPacket.DELAY, 0).toString()) }
+    var reply by remember { mutableStateOf(ModuleConfig.getString(AutoRedPacket.REPLY, "")) }
+    var groups by remember { mutableStateOf(ModuleConfig.getString(AutoRedPacket.GROUPS, "")) }
+    var senders by remember { mutableStateOf(ModuleConfig.getString(AutoRedPacket.SENDERS, "")) }
+    var error by remember { mutableStateOf("") }
+    GlassDialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().glassDialogSurface(RoundedCornerShape(20.dp))
+                .heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("自动抢红包设置", fontSize = 18.sp, color = colors.textPrimary)
+            Text("仅处理功能开启后当前聊天页可见的新红包。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。",
+                fontSize = 12.sp, color = colors.textSecondary)
+            SettingSwitchItem("普通红包", checked = normal, onCheckedChange = { normal = it })
+            SettingSwitchItem("专属红包", checked = exclusive, onCheckedChange = { exclusive = it })
+            SettingSwitchItem("失败提示", checked = failure, onCheckedChange = { failure = it })
+            OutlinedTextField(delay, { delay = it }, label = { Text("延迟（毫秒，0～60000）") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            SettingSwitchItem("领取成功自动回复", checked = replyEnabled, onCheckedChange = { replyEnabled = it })
+            OutlinedTextField(reply, { reply = it }, label = { Text("回复内容") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(groups, { groups = it }, label = { Text("群组黑名单（群号）") },
+                supportingText = { Text("每行一个或用逗号分隔；名单内的群不抢") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(senders, { senders = it }, label = { Text("发送人黑名单（QQ号）") },
+                supportingText = { Text("名单内的人发出的红包不抢，群聊与私聊均生效") }, modifier = Modifier.fillMaxWidth())
+            if (error.isNotEmpty()) Text(error, color = colors.textPrimary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = {
+                    val milliseconds = RedPacketRules.delay(delay.trim())
+                    when {
+                        milliseconds == null -> error = "延迟须为 0～60000 的整数毫秒"
+                        !RedPacketRules.validIds(groups) || !RedPacketRules.validIds(senders) -> error = "名单须填写有效的群号或 QQ 号（5～20 位数字）"
+                        replyEnabled && reply.isBlank() -> error = "请填写自动回复内容，或关闭自动回复"
+                        reply.length > 500 -> error = "自动回复内容限 500 字"
+                        else -> {
+                            ModuleConfig.putInt(AutoRedPacket.DELAY, milliseconds)
+                            ModuleConfig.putBoolean(AutoRedPacket.NORMAL, normal)
+                            ModuleConfig.putBoolean(AutoRedPacket.EXCLUSIVE, exclusive)
+                            ModuleConfig.putBoolean(AutoRedPacket.FAILURE, failure)
+                            ModuleConfig.putBoolean(AutoRedPacket.REPLY_ENABLE, replyEnabled)
+                            ModuleConfig.putString(AutoRedPacket.REPLY, reply.trim())
+                            ModuleConfig.putString(AutoRedPacket.GROUPS, RedPacketRules.ids(groups).joinToString("\n"))
+                            ModuleConfig.putString(AutoRedPacket.SENDERS, RedPacketRules.ids(senders).joinToString("\n"))
+                            AutoRedPacket.settingsChanged()
+                            onDismiss()
+                        }
+                    }
+                }) { Text("保存") }
+            }
+        }
+    }
+}

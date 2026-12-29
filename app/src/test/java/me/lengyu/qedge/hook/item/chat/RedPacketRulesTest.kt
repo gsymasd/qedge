@@ -1,0 +1,94 @@
+package me.lengyu.qedge.hook.item.chat
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class RedPacketRulesTest {
+    @Test fun listSeparatorsAndDeduplication() {
+        assertEquals(setOf("12345", "23456", "34567", "45678"),
+            RedPacketRules.ids("12345，23456\n34567;45678 12345、23456；34567"))
+    }
+    @Test fun emptyLists() {
+        assertTrue(RedPacketRules.ids(" \n，;").isEmpty())
+        assertTrue(RedPacketRules.validIds(""))
+    }
+    @Test fun invalidLists() {
+        listOf("群12345", "1234", "012345", "12345.0", "12345 OR 1", "999999999999999999999").forEach {
+            assertFalse(it, RedPacketRules.validIds(it))
+        }
+    }
+    @Test fun validLists() { assertTrue(RedPacketRules.validIds("12345\n12345678901234567890")) }
+    @Test fun delayBounds() {
+        assertEquals(0, RedPacketRules.delay("0"))
+        assertEquals(60000, RedPacketRules.delay("60000"))
+        listOf("-1", "60001", "1.5", "100000000000000", "abc", "").forEach { assertNull(RedPacketRules.delay(it)) }
+    }
+    @Test fun normalKinds() {
+        listOf("QQ红包", "QQ 红包", "普通红包", "拼手气红包").forEach {
+            assertEquals(RedPacketRules.Kind.NORMAL, RedPacketRules.kind(listOf(it)))
+        }
+    }
+    @Test fun exclusivePrecedesNormal() {
+        assertEquals(RedPacketRules.Kind.EXCLUSIVE, RedPacketRules.kind(listOf("QQ红包", "专属红包")))
+    }
+    @Test fun tasksAreExcluded() {
+        listOf("口令红包", "语音红包", "接龙红包", "画图红包", "一笔画红包", "拼图红包", "答题红包", "成语红包", "视频红包", "游戏红包").forEach {
+            assertEquals(it, RedPacketRules.Kind.UNSUPPORTED, RedPacketRules.kind(listOf("QQ红包", it)))
+        }
+    }
+    @Test fun unknownIsNotNormal() { assertEquals(RedPacketRules.Kind.UNSUPPORTED, RedPacketRules.kind(listOf("未知类型"))) }
+    private fun allowed(kind: RedPacketRules.Kind = RedPacketRules.Kind.NORMAL, normal: Boolean = true,
+                        exclusive: Boolean = true, type: Int = 2, groups: Set<String> = emptySet(),
+                        users: Set<String> = emptySet()) =
+        RedPacketRules.allowed(kind, normal, exclusive, type, "12345", "23456", groups, users)
+    @Test fun normalToggle() { assertTrue(allowed()); assertFalse(allowed(normal = false)) }
+    @Test fun exclusiveToggle() {
+        assertTrue(allowed(kind = RedPacketRules.Kind.EXCLUSIVE, normal = false))
+        assertFalse(allowed(kind = RedPacketRules.Kind.EXCLUSIVE, exclusive = false))
+    }
+    @Test fun unsupportedType() {
+        assertFalse(allowed(kind = RedPacketRules.Kind.UNSUPPORTED))
+        listOf(0, 3, 100).forEach { assertFalse(allowed(type = it)) }
+    }
+    @Test fun groupBlacklist() {
+        assertFalse(allowed(groups = setOf("12345")))
+        assertTrue(allowed(type = 1, groups = setOf("12345")))
+        assertTrue(allowed(groups = setOf("123456")))
+    }
+    @Test fun senderBlacklistInBothChats() {
+        assertFalse(allowed(users = setOf("23456")))
+        assertFalse(allowed(type = 1, users = setOf("23456")))
+        assertTrue(allowed(users = setOf("234567")))
+    }
+    @Test fun rejectUnknownIds() {
+        assertFalse(RedPacketRules.allowed(RedPacketRules.Kind.NORMAL, true, true, 2, "", "23456", emptySet(), emptySet()))
+        assertFalse(RedPacketRules.allowed(RedPacketRules.Kind.NORMAL, true, true, 2, "12345", "", emptySet(), emptySet()))
+    }
+    @Test fun oldMessagesExcluded() {
+        assertFalse(RedPacketRules.fresh(99, 100, 110))
+        assertFalse(RedPacketRules.fresh(100, 100, 221))
+        assertFalse(RedPacketRules.fresh(117, 100, 110))
+        assertTrue(RedPacketRules.fresh(110, 100, 110))
+    }
+    @Test fun successNeedsOwnRecipientAndAmount() {
+        assertTrue(RedPacketRules.confirmed(1, listOf(12345L), 12345))
+        assertFalse(RedPacketRules.confirmed(1, listOf(23456L), 12345))
+        assertFalse(RedPacketRules.confirmed(0, listOf(12345L), 12345))
+        assertFalse(RedPacketRules.confirmed(1, null, 12345))
+        assertFalse(RedPacketRules.confirmed(1, listOf(0L), 0))
+    }
+    @Test fun duplicateAttemptsRejected() {
+        val ledger = RedPacketLedger()
+        assertTrue(ledger.add("account:bill", 0))
+        assertFalse(ledger.add("account:bill", 100))
+        assertTrue(ledger.add("another:bill", 100))
+    }
+    @Test fun ledgerIsBoundedWithoutReopeningRecentPackets() {
+        val ledger = RedPacketLedger(1)
+        assertTrue(ledger.add("first", 0))
+        assertFalse(ledger.add("second", 100))
+        assertFalse(ledger.add("first", 100))
+        assertTrue(ledger.add("second", 131000))
+        assertFalse(ledger.contains("first"))
+    }
+}
