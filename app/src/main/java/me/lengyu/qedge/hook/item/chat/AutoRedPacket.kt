@@ -2,6 +2,7 @@ package me.lengyu.qedge.hook.item.chat
 
 import android.app.Activity
 import android.app.Dialog
+import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Rect
@@ -61,7 +62,12 @@ object AutoRedPacket : BaseSwitchHookItem() {
         var deadline = 0L
         var queryPending = false
         var queryStarted = 0L
-        var openClicked = false
+        var openAttempts = 0
+        var lastOpenAt = 0L
+        var sourceActivity: WeakReference<Activity>? = null
+        var resumedActivity: WeakReference<Activity>? = null
+        val dialogs = ArrayList<WeakReference<Dialog>>()
+        var buttonLogged = false
         var walletActivity: WeakReference<Activity>? = null
         var walletDialog: WeakReference<Dialog>? = null
     }
@@ -94,19 +100,19 @@ object AutoRedPacket : BaseSwitchHookItem() {
             val vb = param.thisObject ?: return@hookAfter
             handler.post { safe { bind(vb) } }
         }
-        Activity::class.java.getDeclaredMethod("onResume").hookAfter(this) { param ->
-            val activity = param.thisObject as Activity
+        Instrumentation::class.java.getDeclaredMethod("callActivityOnResume", Activity::class.java).hookAfter(this) { param ->
+            val activity = param.args[0] as Activity
             val a = active ?: return@hookAfter
-            if (walletClass(activity.javaClass.name) && SystemClock.uptimeMillis() < a.deadline && a.walletActivity?.get() == null) {
-                a.walletActivity = WeakReference(activity)
-            }
+            if (SystemClock.uptimeMillis() < a.deadline) a.resumedActivity = WeakReference(activity)
         }
         Dialog::class.java.getDeclaredMethod("show").hookAfter(this) { param ->
             val dialog = param.thisObject as Dialog
             val a = active ?: return@hookAfter
-            if (a.walletDialog?.get() == null && (walletClass(dialog.javaClass.name) ||
-                    activityOf(dialog.context) === a.walletActivity?.get() && a.walletActivity?.get() != null)) {
-                a.walletDialog = WeakReference(dialog)
+            val owner = dialog.ownerActivity ?: activityOf(dialog.context)
+            if (SystemClock.uptimeMillis() < a.deadline && (walletClass(dialog.javaClass.name) ||
+                    owner != null && (owner === a.sourceActivity?.get() || owner === a.resumedActivity?.get()))) {
+                a.dialogs.removeAll { it.get()?.isShowing != true }
+                if (a.dialogs.size < 8 && a.dialogs.none { it.get() === dialog }) a.dialogs.add(WeakReference(dialog))
             }
         }
     }
@@ -166,6 +172,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (bubble == null) { failure("当前 QQ 未找到红包气泡控件"); drain(); return }
         active = a
         a.deadline = now + 20_000
+        a.sourceActivity = activityOf(root.context)?.let { WeakReference(it) }
         if (!tapBubble(bubble)) { finish(a, "当前 QQ 红包气泡未响应短按，需核对 QQ 版本"); return }
         handler.postDelayed(pollTask, 350)
     }
@@ -174,16 +181,23 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (!bubble.isEnabled || !bubble.isAttachedToWindow || !bubble.hasWindowFocus()) return false
         val visible = Rect()
         if (!bubble.getGlobalVisibleRect(visible) || visible.isEmpty) return false
-        if (bubble.hasOnClickListeners() && bubble.performClick()) return true
         val label = views(bubble).filterIsInstance<TextView>().firstOrNull {
             it.text.toString().trim() in setOf("QQ红包", "QQ 红包", "普通红包", "拼手气红包", "专属红包")
         }
+        return tapView(bubble, label)
+    }
+
+    private fun tapView(target: View, anchor: View? = null): Boolean {
+        if (!target.isEnabled || !target.isShown || !target.isAttachedToWindow || !target.hasWindowFocus()) return false
+        val visible = Rect()
+        if (!target.getGlobalVisibleRect(visible) || visible.isEmpty) return false
         val labelRect = Rect()
-        if (label != null && label.getGlobalVisibleRect(labelRect)) {
+        if (anchor != null && anchor.getGlobalVisibleRect(labelRect)) {
             if (!visible.intersect(labelRect)) return false
         }
+        if (target.hasOnClickListeners() && target.performClick()) return true
         val location = IntArray(2)
-        bubble.getLocationOnScreen(location)
+        target.getLocationOnScreen(location)
         val x = visible.exactCenterX()
         val y = visible.exactCenterY()
         val downTime = SystemClock.uptimeMillis()
@@ -191,7 +205,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
             val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
-            return try { bubble.dispatchTouchEvent(event) } finally { event.recycle() }
+            return try { target.dispatchTouchEvent(event) } finally { event.recycle() }
         }
         // QQ 可在触摸分发中处理气泡手势，此时外层不一定带 OnClickListener。
         return try {
@@ -199,7 +213,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 dispatch(MotionEvent.ACTION_UP)
             } else {
                 dispatch(MotionEvent.ACTION_CANCEL)
-                LogUtils.e(TAG, "红包气泡未消费触摸：${bubble.javaClass.name}, clickable=${bubble.isClickable}")
+                LogUtils.e(TAG, "红包控件未消费触摸：${target.javaClass.name}, clickable=${target.isClickable}")
                 false
             }
         } catch (error: Throwable) {
@@ -216,24 +230,70 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (!allowed(a.record, a.kind) || a.account != QQCurrentEnv.getCurrentUin()) { finish(a, null); return }
         val now = SystemClock.uptimeMillis()
         if (now >= a.deadline) { finish(a, "未确认领取成功，可能已领完、无专属资格或当前 QQ 版本尚未适配"); return }
-        val activity = a.walletActivity?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
-        val dialog = a.walletDialog?.get()?.takeIf { it.isShowing }
-        val root = dialog?.window?.decorView ?: activity?.window?.decorView
-        if (root != null && root.hasWindowFocus() && !a.openClicked) {
+        val root = receivingRoot(a)
+        if (root != null && root.hasWindowFocus()) {
             val nodes = views(root)
             val error = nodes.filterIsInstance<TextView>().map { it.text.toString() }.firstOrNull { text ->
                 listOf("手慢了", "已被领完", "红包已过期", "不是发给你的", "不是你的专属", "领取失败").any(text::contains)
             }
             if (error != null) { finish(a, error.take(100)); return }
-            val button = nodes.firstOrNull {
-                (it.contentDescription?.toString()?.trim()?.takeIf(String::isNotEmpty) ?: (it as? TextView)?.text?.toString()?.trim()) in setOf("开", "拆红包", "领取红包") &&
-                    it.isClickable && it.isEnabled && it.isShown
+            if (a.openAttempts < 3 && now - a.lastOpenAt >= 1500) {
+                val anchor = nodes.firstOrNull { view ->
+                    view.isEnabled && viewLabels(view).any(RedPacketRules::openLabel)
+                }
+                if (anchor != null) {
+                    a.lastOpenAt = now
+                    a.openAttempts++
+                    tapView(openTarget(anchor, root), anchor)
+                } else if (!a.buttonLogged) {
+                    a.buttonLogged = true
+                    LogUtils.e(TAG, "红包领取页未识别到拆开按钮：" + nodes.filter { it.isClickable || it.hasOnClickListeners() }
+                        .take(24).joinToString { "${it.javaClass.name}#${resourceName(it)}" })
+                }
             }
-            if (button != null) a.openClicked = button.performClick()
         }
         if (!a.queryPending && now - a.queryStarted >= 750) query(a)
         handler.postDelayed(pollTask, 350)
     }
+
+    private fun receivingRoot(a: Attempt): View? {
+        for (dialog in a.dialogs.mapNotNull { it.get() }.asReversed()) {
+            val root = dialog.window?.decorView ?: continue
+            if (!dialog.isShowing || !root.hasWindowFocus() || !receivingPage(root, walletClass(dialog.javaClass.name))) continue
+            a.walletDialog = WeakReference(dialog)
+            return root
+        }
+        val activity = (a.resumedActivity?.get() ?: QQCurrentEnv.getActivity())
+            ?.takeUnless { it.isFinishing || it.isDestroyed || it === a.sourceActivity?.get() } ?: return null
+        val root = activity.window?.decorView ?: return null
+        if (!root.hasWindowFocus() || !receivingPage(root, walletClass(activity.javaClass.name))) return null
+        a.walletActivity = WeakReference(activity)
+        return root
+    }
+
+    private fun receivingPage(root: View, wallet: Boolean): Boolean {
+        val labels = views(root).flatMap(::viewLabels)
+        return RedPacketRules.receivingPage(labels, wallet)
+    }
+
+    private fun viewLabels(view: View): List<String> = listOfNotNull(
+        (view as? TextView)?.text?.toString(), view.contentDescription?.toString()
+    ).map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun openTarget(anchor: View, root: View): View {
+        var current = anchor
+        repeat(4) {
+            if (current.isEnabled && (current.isClickable || current.hasOnClickListeners())) return current
+            val parent = current.parent as? View ?: return anchor
+            if (parent === root || !parent.isEnabled || !parent.isShown) return anchor
+            current = parent
+        }
+        return anchor
+    }
+
+    private fun resourceName(view: View): String = runCatching {
+        view.resources.getResourceEntryName(view.id)
+    }.getOrDefault("unknown")
 
     private fun query(a: Attempt) {
         val service = MsgTool.getMsgServiceViaReflection() ?: return

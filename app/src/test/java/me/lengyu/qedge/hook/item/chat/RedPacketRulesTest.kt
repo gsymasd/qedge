@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RedPacketRulesTest {
+    @Test fun openButtonLabels() {
+        listOf("开", "開", "拆", "拆开", "拆紅包", "领取", "領取紅包", "打开红包").forEach {
+            assertTrue(it, RedPacketRules.openLabel(it))
+        }
+    }
+    @Test fun unrelatedLabelsAreNotOpenButtons() {
+        listOf("查看领取详情", "立即支付", "打开钱包", "已领取", "领取记录", "关闭", "").forEach {
+            assertFalse(it, RedPacketRules.openLabel(it))
+        }
+    }
+    @Test fun ordinaryDialogNeedsRedPacketContext() {
+        assertFalse(RedPacketRules.receivingPage(listOf("领取", "每日积分"), false))
+        assertFalse(RedPacketRules.receivingPage(listOf("QQ红包", "关闭"), false))
+        assertTrue(RedPacketRules.receivingPage(listOf("QQ红包", "开"), false))
+        assertTrue(RedPacketRules.receivingPage(listOf("專屬紅包", "拆"), false))
+    }
+    @Test fun recognizedWalletPageCanHaveAnImageButton() {
+        assertTrue(RedPacketRules.receivingPage(emptyList(), true))
+    }
     @Test fun listSeparatorsAndDeduplication() {
         assertEquals(setOf("12345", "23456", "34567", "45678"),
             RedPacketRules.ids("12345，23456\n34567;45678 12345、23456；34567"))

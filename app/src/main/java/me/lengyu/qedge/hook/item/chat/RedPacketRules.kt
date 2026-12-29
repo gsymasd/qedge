@@ -20,6 +20,13 @@ internal object RedPacketRules {
             Kind.NORMAL else Kind.UNSUPPORTED
     }
 
+    fun openLabel(label: String): Boolean = label.trim() in setOf(
+        "开", "開", "拆", "拆开", "拆開", "拆红包", "拆紅包", "领取", "領取", "领取红包", "領取紅包", "打开红包", "打開紅包"
+    )
+
+    fun receivingPage(labels: Collection<String>, wallet: Boolean): Boolean =
+        wallet || labels.any(::openLabel) && labels.any { it.contains("红包") || it.contains("紅包") }
+
     fun allowed(
         kind: Kind, normal: Boolean, exclusive: Boolean,
         chatType: Int, peer: String, sender: String,
