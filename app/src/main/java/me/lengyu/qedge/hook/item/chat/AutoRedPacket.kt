@@ -3,11 +3,14 @@ package me.lengyu.qedge.hook.item.chat
 import android.app.Activity
 import android.app.Dialog
 import android.app.Instrumentation
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -19,6 +22,7 @@ import com.tencent.qqnt.kernel.nativeinterface.MsgRecord
 import com.tencent.qqnt.kernel.nativeinterface.WalletElement
 import com.tencent.qqnt.kernelpublic.nativeinterface.Contact
 import me.lengyu.qedge.hook.annotation.HookItemAnnotation
+import me.lengyu.qedge.hook.api.OnReceiveMsg
 import me.lengyu.qedge.hook.base.BaseSwitchHookItem
 import me.lengyu.qedge.utils.HostInfo
 import me.lengyu.qedge.utils.LogUtils
@@ -32,9 +36,11 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 @HookItemAnnotation(value = "自动抢红包", category = "item", tag = "自动抢红包", process = "Main",
-    desc = "前台聊天页普通红包、专属红包，延迟、失败提示、领取成功自动回复、群组和发送人黑名单")
+    desc = "普通红包、专属红包、自动跳转聊天、后台尝试拉起、延迟、回复和黑名单")
 object AutoRedPacket : BaseSwitchHookItem() {
     const val ENABLE = "red_packet_enable"
+    const val AUTO_JUMP = "red_packet_auto_jump"
+    const val BACKGROUND_JUMP = "red_packet_background_jump"
     const val NORMAL = "red_packet_normal"
     const val EXCLUSIVE = "red_packet_exclusive"
     const val FAILURE = "red_packet_failure"
@@ -53,12 +59,15 @@ object AutoRedPacket : BaseSwitchHookItem() {
     private var failureToastAt = -5000L
     private var enabledBefore = false
     private var unavailable = false
+    private var settingsGeneration = 0L
 
     private class Attempt(
         val key: String, val account: String, val record: MsgRecord, val bill: String,
-        val kind: RedPacketRules.Kind, val root: WeakReference<ViewGroup>,
-        val vb: WeakReference<Any>, val readyAt: Long
+        var kind: RedPacketRules.Kind, val readyAt: Long,
+        var root: WeakReference<ViewGroup>? = null, var vb: WeakReference<Any>? = null
     ) {
+        var waitingForChat = false
+        var chatDeadline = 0L
         var deadline = 0L
         var queryPending = false
         var queryStarted = 0L
@@ -76,6 +85,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
 
     @JvmStatic fun settingsChanged() {
         handler.post {
+            settingsGeneration++
             enabledBefore = enabled()
             if (enabledBefore && unavailable) failure("当前 QQ 版本未找到红包聊天气泡入口")
             sinceSeconds = System.currentTimeMillis() / 1000 + 1
@@ -96,6 +106,14 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
         sinceSeconds = System.currentTimeMillis() / 1000 + 1
         enabledBefore = enabled()
+        OnReceiveMsg.registerListener { message ->
+            val record = message as? MsgRecord ?: return@registerListener
+            if (record.elements?.any { it.walletElement != null } != true) return@registerListener
+            val account = QQCurrentEnv.getCurrentUin().orEmpty()
+            handler.post { safe {
+                if (account.isNotBlank() && account == QQCurrentEnv.getCurrentUin()) receive(record)
+            } }
+        }
         method.hookAfter(this) { param ->
             val vb = param.thisObject ?: return@hookAfter
             handler.post { safe { bind(vb) } }
@@ -109,7 +127,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
             val dialog = param.thisObject as Dialog
             val a = active ?: return@hookAfter
             val owner = dialog.ownerActivity ?: activityOf(dialog.context)
-            if (SystemClock.uptimeMillis() < a.deadline && (walletClass(dialog.javaClass.name) ||
+            if (!a.waitingForChat && SystemClock.uptimeMillis() < a.deadline && (walletClass(dialog.javaClass.name) ||
                     owner != null && (owner === a.sourceActivity?.get() || owner === a.resumedActivity?.get()))) {
                 a.dialogs.removeAll { it.get()?.isShowing != true }
                 if (a.dialogs.size < 8 && a.dialogs.none { it.get() === dialog }) a.dialogs.add(WeakReference(dialog))
@@ -117,30 +135,78 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
     }
 
+    private fun packetKey(account: String, record: MsgRecord, wallet: WalletElement): String =
+        "$account:${record.chatType}:${record.peerUid}:${wallet.billNo}"
+
+    private fun eligible(record: MsgRecord, wallet: WalletElement, account: String): Boolean {
+        val isOn = enabled()
+        if (isOn && !enabledBefore) sinceSeconds = System.currentTimeMillis() / 1000
+        enabledBefore = isOn
+        if (!isOn || !isEnable() || account.isBlank()) return false
+        if (!RedPacketRules.fresh(record.msgTime, sinceSeconds, System.currentTimeMillis() / 1000)) return false
+        val selfUid = QQCurrentEnv.getCurrentUid().orEmpty()
+        if (record.senderUin.toString() == account || selfUid.isNotBlank() && record.senderUid == selfUid) return false
+        return !wallet.billNo.isNullOrBlank() && wallet.grabbedAmount <= 0 &&
+            wallet.grapUin?.contains(account.toLongOrNull()) != true
+    }
+
+    private fun kind(wallet: WalletElement, root: ViewGroup? = null): RedPacketRules.Kind {
+        val labels = ArrayList<String>()
+        listOf(wallet.receiver, wallet.sender).forEach { aio ->
+            if (aio != null) labels.addAll(listOfNotNull(aio.title, aio.subTitle, aio.content, aio.notice))
+        }
+        if (root != null) views(root).filterIsInstance<TextView>().forEach { labels.add(it.text.toString()) }
+        return RedPacketRules.kind(labels)
+    }
+
     private fun bind(vb: Any) {
         val root = RepeatMsg.boundRoot(vb) ?: return
         val record = RepeatMsg.boundRecord(vb) ?: return
         val account = QQCurrentEnv.getCurrentUin().orEmpty()
         val wallet = wallet(record) ?: run { bindings.remove(root); return }
-        val key = "$account:${record.chatType}:${record.peerUid}:${wallet.billNo}"
+        val key = packetKey(account, record, wallet)
         bindings[root] = key
-        val isOn = enabled()
-        if (isOn && !enabledBefore) sinceSeconds = System.currentTimeMillis() / 1000 + 1
-        enabledBefore = isOn
-        if (!isOn || !isEnable() || account.isBlank() || ledger.contains(key)) return
-        if (!RedPacketRules.fresh(record.msgTime, sinceSeconds, System.currentTimeMillis() / 1000)) return
-        if (record.senderUin.toString() == account || record.senderUid == QQCurrentEnv.getCurrentUid()) return
-        if (wallet.billNo.isNullOrBlank() || wallet.grabbedAmount > 0 || wallet.grapUin?.contains(account.toLongOrNull()) == true) return
-        val labels = ArrayList<String>()
-        listOf(wallet.receiver, wallet.sender).forEach { aio ->
-            if (aio != null) labels.addAll(listOfNotNull(aio.title, aio.subTitle, aio.content, aio.notice))
+        val existing = active?.takeIf { it.key == key } ?: pending.firstOrNull { it.key == key }
+        if (existing != null && existing.record.msgId == record.msgId) {
+            existing.kind = kind(wallet, root)
+            if (!allowed(record, existing.kind)) {
+                pending.remove(existing)
+                if (active === existing) finish(existing, null)
+                return
+            }
+            existing.root = WeakReference(root)
+            existing.vb = WeakReference(vb)
+            return
         }
-        views(root).filterIsInstance<TextView>().forEach { labels.add(it.text.toString()) }
-        val kind = RedPacketRules.kind(labels)
+        if (!root.isShown || !root.isAttachedToWindow || !root.hasWindowFocus()) return
+        if (ledger.contains(key) || !eligible(record, wallet, account)) return
+        enqueue(account, record, wallet, kind(wallet, root), root, vb)
+    }
+
+    private fun receive(record: MsgRecord) {
+        if (!ModuleConfig.getBoolean(AUTO_JUMP, false) && !ModuleConfig.getBoolean(BACKGROUND_JUMP, false)) return
+        val account = QQCurrentEnv.getCurrentUin().orEmpty()
+        val wallet = wallet(record) ?: return
+        if (!eligible(record, wallet, account)) return
+        val key = packetKey(account, record, wallet)
+        if (ledger.contains(key)) return
+        val generation = settingsGeneration
+        // 留出当前帧，让已显示的聊天气泡先绑定，避免不必要地重开当前会话。
+        handler.postDelayed({ safe {
+            if (generation == settingsGeneration && !ledger.contains(key) && eligible(record, wallet, account) &&
+                account == QQCurrentEnv.getCurrentUin()) {
+                enqueue(account, record, wallet, kind(wallet))
+            }
+        } }, 250)
+    }
+
+    private fun enqueue(account: String, record: MsgRecord, wallet: WalletElement, kind: RedPacketRules.Kind,
+                        root: ViewGroup? = null, vb: Any? = null) {
         if (!allowed(record, kind) || pending.size >= 32) return
-        if (!ledger.add(key, SystemClock.uptimeMillis())) return
-        pending.add(Attempt(key, account, record, wallet.billNo, kind, WeakReference(root), WeakReference(vb),
-            SystemClock.uptimeMillis() + ModuleConfig.getInt(DELAY, 0).coerceIn(0, RedPacketRules.MAX_DELAY_MS)))
+        if (!ledger.add(packetKey(account, record, wallet), SystemClock.uptimeMillis())) return
+        pending.add(Attempt(packetKey(account, record, wallet), account, record, wallet.billNo, kind,
+            SystemClock.uptimeMillis() + ModuleConfig.getInt(DELAY, 0).coerceIn(0, RedPacketRules.MAX_DELAY_MS),
+            root?.let { WeakReference(it) }, vb?.let { WeakReference(it) }))
         drain()
     }
 
@@ -156,22 +222,75 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (active != null) return
         handler.removeCallbacks(drainTask)
         val now = SystemClock.uptimeMillis()
-        pending.removeAll { !allowed(it.record, it.kind) || it.account != QQCurrentEnv.getCurrentUin() || it.root.get() == null }
+        pending.removeAll { !allowed(it.record, it.kind) || it.account != QQCurrentEnv.getCurrentUin() ||
+            !RedPacketRules.fresh(it.record.msgTime, sinceSeconds, System.currentTimeMillis() / 1000) }
         val a = pending.minByOrNull { it.readyAt } ?: return
         if (now < a.readyAt) { handler.postDelayed(drainTask, a.readyAt - now); return }
         pending.remove(a)
-        val root = a.root.get()
-        val record = a.vb.get()?.let(RepeatMsg::boundRecord)
-        if (root == null || bindings[root] != a.key || record?.msgId != a.record.msgId ||
-            wallet(record)?.billNo != a.bill || !root.isShown || !root.hasWindowFocus()) {
-            failure("红包已离开当前聊天页，已取消领取")
-            drain()
+        active = a
+        val context = HostInfo.getHostContext()
+        if (context == null || deviceLocked(context)) { finish(a, "屏幕关闭或已锁定，已取消自动领取"); return }
+        val root = currentRoot(a)
+        if (root != null) {
+            openPacket(a, root)
+        } else {
+            jumpToChat(a, context)
+        }
+    }
+
+    private fun currentRoot(a: Attempt): ViewGroup? {
+        val root = a.root?.get() ?: return null
+        val record = a.vb?.get()?.let(RepeatMsg::boundRecord) ?: return null
+        return root.takeIf { bindings[it] == a.key && record.msgId == a.record.msgId &&
+            wallet(record)?.billNo == a.bill && it.isShown && it.isAttachedToWindow && it.hasWindowFocus() }
+    }
+
+    private fun foregroundActivity(): Activity? = QQCurrentEnv.getActivity()?.takeUnless {
+        it.isFinishing || it.isDestroyed || it.packageName != HostInfo.packageName ||
+            it.window?.decorView?.hasWindowFocus() != true
+    }
+
+    private fun deviceLocked(context: Context): Boolean {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return true
+        return !power.isInteractive || keyguard.isKeyguardLocked
+    }
+
+    private fun jumpToChat(a: Attempt, context: Context) {
+        val activity = foregroundActivity()
+        if (!RedPacketRules.mayJump(activity != null, ModuleConfig.getBoolean(AUTO_JUMP, false),
+                ModuleConfig.getBoolean(BACKGROUND_JUMP, false), deviceLocked(context))) {
+            finish(a, "未开启当前运行状态下的自动跳转，已取消领取")
             return
         }
+        val uin = a.record.peerUin.takeIf { it > 0 }?.toString()
+        val chatType = RedPacketRules.qqChatType(a.record.chatType)
+        if (uin == null || chatType == null) { finish(a, "红包会话信息不完整，已取消跳转"); return }
+        val intent = Intent().apply {
+            setClassName(HostInfo.packageName, "com.tencent.mobileqq.activity.ChatActivity")
+            putExtra("uin", uin)
+            putExtra("uintype", chatType)
+            putExtra("uinname", a.record.peerName.orEmpty())
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        a.waitingForChat = true
+        a.chatDeadline = SystemClock.uptimeMillis() + 10_000
+        a.deadline = a.chatDeadline
+        try {
+            (activity ?: context).startActivity(intent)
+            handler.postDelayed(pollTask, 350)
+        } catch (_: Throwable) {
+            finish(a, "系统或当前 QQ 拒绝打开聊天，请检查后台弹窗权限")
+        }
+    }
+
+    private fun openPacket(a: Attempt, root: ViewGroup) {
         val bubble = views(root).firstOrNull { it.javaClass.simpleName.contains("BubbleLayoutCompatPress") }
-        if (bubble == null) { failure("当前 QQ 未找到红包气泡控件"); drain(); return }
-        active = a
-        a.deadline = now + 20_000
+        if (bubble == null) { finish(a, "当前 QQ 未找到红包气泡控件"); return }
+        a.waitingForChat = false
+        a.deadline = SystemClock.uptimeMillis() + 20_000
+        a.resumedActivity = null
         a.sourceActivity = activityOf(root.context)?.let { WeakReference(it) }
         if (!tapBubble(bubble)) { finish(a, "当前 QQ 红包气泡未响应短按，需核对 QQ 版本"); return }
         handler.postDelayed(pollTask, 350)
@@ -229,6 +348,15 @@ object AutoRedPacket : BaseSwitchHookItem() {
         val a = active ?: return
         if (!allowed(a.record, a.kind) || a.account != QQCurrentEnv.getCurrentUin()) { finish(a, null); return }
         val now = SystemClock.uptimeMillis()
+        val context = HostInfo.getHostContext()
+        if (context == null || deviceLocked(context)) { finish(a, "屏幕关闭或已锁定，已停止自动领取"); return }
+        if (a.waitingForChat) {
+            val root = currentRoot(a)
+            if (root != null) { openPacket(a, root); return }
+            if (now >= a.chatDeadline) { finish(a, "未显示目标红包，可能被系统阻止后台拉起或 QQ 跳转不兼容"); return }
+            handler.postDelayed(pollTask, 350)
+            return
+        }
         if (now >= a.deadline) { finish(a, "未确认领取成功，可能已领完、无专属资格或当前 QQ 版本尚未适配"); return }
         val root = receivingRoot(a)
         if (root != null && root.hasWindowFocus()) {
@@ -265,8 +393,10 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
         val activity = (a.resumedActivity?.get() ?: QQCurrentEnv.getActivity())
             ?.takeUnless { it.isFinishing || it.isDestroyed || it === a.sourceActivity?.get() } ?: return null
+        // 其他聊天也可能同时出现“红包”和“领取”，不以普通 Activity 全页文字授权点击或关闭。
+        if (!walletClass(activity.javaClass.name)) return null
         val root = activity.window?.decorView ?: return null
-        if (!root.hasWindowFocus() || !receivingPage(root, walletClass(activity.javaClass.name))) return null
+        if (!root.hasWindowFocus() || !receivingPage(root, true)) return null
         a.walletActivity = WeakReference(activity)
         return root
     }

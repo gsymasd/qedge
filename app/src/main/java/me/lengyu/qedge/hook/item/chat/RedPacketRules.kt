@@ -39,6 +39,15 @@ internal object RedPacketRules {
             Kind.UNSUPPORTED -> false
         }
 
+    fun mayJump(foreground: Boolean, autoJump: Boolean, backgroundJump: Boolean, locked: Boolean): Boolean =
+        !locked && if (foreground) autoJump else backgroundJump
+
+    fun qqChatType(chatType: Int): Int? = when (chatType) {
+        1 -> 0
+        2 -> 1
+        else -> null
+    }
+
     fun fresh(messageSeconds: Long, sinceSeconds: Long, nowSeconds: Long): Boolean =
         messageSeconds >= sinceSeconds && messageSeconds in (nowSeconds - MAX_AGE_SECONDS)..(nowSeconds + 5)
 

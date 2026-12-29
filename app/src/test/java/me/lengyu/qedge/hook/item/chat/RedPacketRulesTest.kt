@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RedPacketRulesTest {
+    @Test fun foregroundJumpRequiresOwnSwitch() {
+        assertFalse(RedPacketRules.mayJump(true, false, false, false))
+        assertFalse(RedPacketRules.mayJump(true, false, true, false))
+        assertTrue(RedPacketRules.mayJump(true, true, false, false))
+    }
+    @Test fun backgroundJumpRequiresOwnSwitch() {
+        assertFalse(RedPacketRules.mayJump(false, true, false, false))
+        assertTrue(RedPacketRules.mayJump(false, false, true, false))
+        assertTrue(RedPacketRules.mayJump(false, true, true, false))
+    }
+    @Test fun lockedDeviceNeverJumps() {
+        assertFalse(RedPacketRules.mayJump(true, true, true, true))
+        assertFalse(RedPacketRules.mayJump(false, true, true, true))
+    }
+    @Test fun qqConversationTypeConversion() {
+        assertEquals(0, RedPacketRules.qqChatType(1))
+        assertEquals(1, RedPacketRules.qqChatType(2))
+        listOf(0, 3, 100).forEach { assertNull(RedPacketRules.qqChatType(it)) }
+    }
+    @Test fun delayedMessagesRetainOriginalTimeBoundary() {
+        assertTrue(RedPacketRules.fresh(1000, 1000, 1060))
+        assertFalse(RedPacketRules.fresh(1000, 1000, 1121))
+        assertFalse(RedPacketRules.fresh(999, 1000, 1060))
+    }
     @Test fun openButtonLabels() {
         listOf("开", "開", "拆", "拆开", "拆紅包", "领取", "領取紅包", "打开红包").forEach {
             assertTrue(it, RedPacketRules.openLabel(it))

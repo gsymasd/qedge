@@ -57,9 +57,13 @@ public class OnReceiveMsg extends BaseApiHookItem<OnReceiveMsg.ReceiveMsgListene
                             Object args0 = param.args[0];
                             if (args0 instanceof ArrayList) {
                                 ArrayList<?> msgRecords = (ArrayList<?>) args0;
-                                if (!msgRecords.isEmpty()) {
-                                    Object msgRecord = msgRecords.get(0);
-                                    notifyListeners(msgRecord);
+                                for (Object msgRecord : msgRecords) {
+                                    if (msgRecord == null) continue;
+                                    try {
+                                        notifyListeners(msgRecord);
+                                    } catch (Throwable e) {
+                                        LogUtils.e("OnReceiveMsg", "receive listener error: " + e.getMessage());
+                                    }
                                 }
                             }
                         } catch (Throwable e) {

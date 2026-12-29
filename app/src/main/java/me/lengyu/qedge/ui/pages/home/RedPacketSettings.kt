@@ -34,7 +34,7 @@ internal fun RedPacketSettings() {
     var show by remember { mutableStateOf(false) }
     SettingSwitchItem(
         title = HomeRowText.AUTO_RED_PACKET,
-        subtitle = "前台当前聊天页的新红包 · 点击设置类型、延迟、回复及黑名单",
+        subtitle = "点击设置跳转、领取类型、延迟、回复及黑名单",
         checked = enabled,
         onCheckedChange = {
             enabled = it
@@ -51,6 +51,8 @@ internal fun RedPacketSettings() {
 @Composable
 private fun RedPacketDialog(onDismiss: () -> Unit) {
     val colors = QEdgeTheme.colors
+    var autoJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.AUTO_JUMP, false)) }
+    var backgroundJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.BACKGROUND_JUMP, false)) }
     var normal by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.NORMAL, true)) }
     var exclusive by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.EXCLUSIVE, true)) }
     var failure by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.FAILURE, true)) }
@@ -67,8 +69,12 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("自动抢红包设置", fontSize = 18.sp, color = colors.textPrimary)
-            Text("仅处理功能开启后当前聊天页可见的新红包。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。",
+            Text("处理功能开启后收到的新红包，跳转行为由下方开关控制。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。",
                 fontSize = 12.sp, color = colors.textSecondary)
+            SettingSwitchItem("前台自动跳转", subtitle = "QQ 在前台时，收到新红包自动切换到对应会话",
+                checked = autoJump, onCheckedChange = { autoJump = it })
+            SettingSwitchItem("后台尝试拉起", subtitle = "QQ 在后台时，收到新红包尝试拉起并切换会话；受系统限制，锁屏或 QQ 被结束时不保证成功",
+                checked = backgroundJump, onCheckedChange = { backgroundJump = it })
             SettingSwitchItem("普通红包", checked = normal, onCheckedChange = { normal = it })
             SettingSwitchItem("专属红包", checked = exclusive, onCheckedChange = { exclusive = it })
             SettingSwitchItem("失败提示", checked = failure, onCheckedChange = { failure = it })
@@ -92,6 +98,8 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
                         reply.length > 500 -> error = "自动回复内容限 500 字"
                         else -> {
                             ModuleConfig.putInt(AutoRedPacket.DELAY, milliseconds)
+                            ModuleConfig.putBoolean(AutoRedPacket.AUTO_JUMP, autoJump)
+                            ModuleConfig.putBoolean(AutoRedPacket.BACKGROUND_JUMP, backgroundJump)
                             ModuleConfig.putBoolean(AutoRedPacket.NORMAL, normal)
                             ModuleConfig.putBoolean(AutoRedPacket.EXCLUSIVE, exclusive)
                             ModuleConfig.putBoolean(AutoRedPacket.FAILURE, failure)
