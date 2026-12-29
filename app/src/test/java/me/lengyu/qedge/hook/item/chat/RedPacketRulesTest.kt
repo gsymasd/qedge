@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RedPacketRulesTest {
+    @Test fun zeroDelayHasNoArtificialQueueWait() {
+        assertEquals(1000L, RedPacketRules.readyAt(1000L, 0))
+    }
+    @Test fun delayStartsAtReceiptNotAtUiBinding() {
+        val deadline = RedPacketRules.readyAt(1000L, 500)
+        assertEquals(1500L, deadline)
+        assertTrue(1600L >= deadline)
+    }
+    @Test fun negativeAndOversizedDelaysAreClamped() {
+        assertEquals(1000L, RedPacketRules.readyAt(1000L, -1))
+        assertEquals(61000L, RedPacketRules.readyAt(1000L, Int.MAX_VALUE))
+    }
+    @Test fun longUptimeDoesNotOverflowIntDelayArithmetic() {
+        assertEquals(5_000_060_000L, RedPacketRules.readyAt(5_000_000_000L, 60000))
+    }
     @Test fun foregroundJumpRequiresOwnSwitch() {
         assertFalse(RedPacketRules.mayJump(true, false, false, false))
         assertFalse(RedPacketRules.mayJump(true, false, true, false))

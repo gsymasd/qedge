@@ -62,6 +62,7 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
     var groups by remember { mutableStateOf(ModuleConfig.getString(AutoRedPacket.GROUPS, "")) }
     var senders by remember { mutableStateOf(ModuleConfig.getString(AutoRedPacket.SENDERS, "")) }
     var error by remember { mutableStateOf("") }
+    var lastStatus by remember { mutableStateOf(ModuleConfig.getString(AutoRedPacket.STATUS, "尚无记录，请在重启 QQ 后测试新红包")) }
     GlassDialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().glassDialogSurface(RoundedCornerShape(20.dp))
@@ -69,6 +70,10 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("自动抢红包设置", fontSize = 18.sp, color = colors.textPrimary)
+            Text("最近处理状态：$lastStatus", fontSize = 12.sp, color = colors.textSecondary)
+            TextButton(onClick = { lastStatus = ModuleConfig.getString(AutoRedPacket.STATUS, "尚无记录") }) {
+                Text("刷新处理状态")
+            }
             Text("处理功能开启后收到的新红包，跳转行为由下方开关控制。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。",
                 fontSize = 12.sp, color = colors.textSecondary)
             SettingSwitchItem("前台自动跳转", subtitle = "QQ 在前台时，收到新红包自动切换到对应会话",

@@ -39,6 +39,8 @@ internal object RedPacketRules {
             Kind.UNSUPPORTED -> false
         }
 
+    fun readyAt(receivedAt: Long, delayMs: Int): Long = receivedAt + delayMs.coerceIn(0, MAX_DELAY_MS)
+
     fun mayJump(foreground: Boolean, autoJump: Boolean, backgroundJump: Boolean, locked: Boolean): Boolean =
         !locked && if (foreground) autoJump else backgroundJump
 
