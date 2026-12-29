@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "com.tencent"
-    compileSdk = 37
+    compileSdk = 36
     enableKotlin = false
 
     defaultConfig {

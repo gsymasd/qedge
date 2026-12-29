@@ -16,12 +16,12 @@ fun signingProp(key: String): String =
 
 android {
     namespace = "me.lengyu.qedge"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "me.lengyu.qedge"
         minSdk = 28
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 46
         versionName = "0.4.6"
 
