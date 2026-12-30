@@ -33,8 +33,6 @@ internal object QqRedPacketApi {
         GROUP_TYPE("A12", "QQ 会话类型映射不一致"),
         PACKET_SCOPE("A13", "活动来源或扩展红包暂不适配接口模式"),
         ACCOUNT("A14", "QQ 当前登录账号已变化或尚未就绪"),
-        AGREEMENT_API("A15", "QQ 钱包协议状态读取方法不可用"),
-        AGREEMENT("A16", "QQ 钱包协议未确认，请先在 QQ 钱包中手动确认"),
         REQUEST_TYPES("A17", "QQ 预领取请求或响应类型不匹配"),
         CALLBACK("A18", "QQ 预领取回调签名不匹配"),
         GATEWAY_CONFIG("A19", "QQ 钱包请求配置构造签名不匹配"),
@@ -97,13 +95,6 @@ internal object QqRedPacketApi {
             require(data.optInt("hb_from", -1) in 0..99 && data.optInt("hb_flag", 0) == 0) { "活动红包暂不使用接口模式" }
             stage = InitStage.ACCOUNT
             require(account.isNotBlank() && account == QQCurrentEnv.getCurrentUin()) { "QQ 登录账号已变化" }
-            stage = InitStage.AGREEMENT_API
-            val agreement = cls("com.tenpay.sdk.util.TenpayUtil").getMethod("getShareBoolean", Context::class.java,
-                String::class.java, String::class.java)
-            fun agreed() = agreement.invoke(null, context, "qb_tenpay_hb_$account", "agree_wallet_contrace") == true
-            val agreementConfirmed = agreed()
-            stage = InitStage.AGREEMENT
-            require(agreementConfirmed) { "请先在 QQ 钱包手动确认相关协议" }
             stage = InitStage.REQUEST_TYPES
             val pb = cls("com.tencent.mobileqq.pb.MessageMicro")
             val reqClass = cls(PREFIX + "HBPreGrabReq")
@@ -152,7 +143,7 @@ internal object QqRedPacketApi {
             val main = Handler(Looper.getMainLooper())
             val transport = object : QqRedPacketFlow.Transport {
                 override fun preGrab(callback: (QqRedPacketFlow.PreResult) -> Unit) {
-                    check(mayContinue() && account == QQCurrentEnv.getCurrentUin() && agreed())
+                    check(mayContinue() && account == QQCurrentEnv.getCurrentUin())
                     check(sameMessage())
                     val config = configConstructor.newInstance("trpc.qpay.gateway.Gateway.SsoSecure", true, null,
                         false, false, false, true, null, null, null)
@@ -186,10 +177,11 @@ internal object QqRedPacketApi {
                 }
 
                 override fun grab(token: String, callback: (QqRedPacketFlow.GrabResult) -> Unit) {
-                    check(mayContinue() && account == QQCurrentEnv.getCurrentUin() && agreed())
+                    check(mayContinue() && account == QQCurrentEnv.getCurrentUin())
                     check(sameMessage())
                     check(wallet.grabbedAmount <= 0 && wallet.grapUin?.contains(account.toLongOrNull()) != true &&
                         wallet.billNo == bill && record.senderUin.toString() == sender)
+                    // 协议状态由 QQ 钱包服务读取；主进程的本地偏好值不作为额外拦截条件。
                     val body = JSONObject(data.toString()).put("pre_grap_token", token)
                     val params = Bundle().apply { putString("extra_data", body.toString()); putString("callbackSn", "0") }
                     val receiver = object : ResultReceiver(main) {
