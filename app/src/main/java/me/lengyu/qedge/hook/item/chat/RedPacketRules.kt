@@ -20,6 +20,12 @@ internal object RedPacketRules {
             Kind.NORMAL else Kind.UNSUPPORTED
     }
 
+    fun apiKind(messageType: Int): Kind = when (messageType) {
+        2, 3 -> Kind.NORMAL
+        7, 8, 11, 12 -> Kind.EXCLUSIVE
+        else -> Kind.UNSUPPORTED
+    }
+
     fun openLabel(label: String): Boolean = label.trim() in setOf(
         "开", "開", "拆", "拆开", "拆開", "拆红包", "拆紅包", "领取", "領取", "领取红包", "領取紅包", "打开红包", "打開紅包"
     )

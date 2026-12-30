@@ -40,6 +40,7 @@ import java.util.WeakHashMap
 object AutoRedPacket : BaseSwitchHookItem() {
     const val ENABLE = "red_packet_enable"
     const val STATUS = "red_packet_last_status"
+    const val API_RECEIVE = "red_packet_api_receive"
     const val AUTO_JUMP = "red_packet_auto_jump"
     const val BACKGROUND_JUMP = "red_packet_background_jump"
     const val NORMAL = "red_packet_normal"
@@ -66,6 +67,9 @@ object AutoRedPacket : BaseSwitchHookItem() {
         var kind: RedPacketRules.Kind, val readyAt: Long,
         var root: WeakReference<ViewGroup>? = null, var vb: WeakReference<Any>? = null
     ) {
+        val apiMode = ModuleConfig.getBoolean(API_RECEIVE, false)
+        var apiFlow: QqRedPacketFlow? = null
+        var apiResult: QqRedPacketFlow.Result? = null
         var waitingForChat = false
         var jumpStarted = false
         var jumpDeferred = false
@@ -95,7 +99,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
     @JvmStatic fun settingsChanged() {
         handler.post {
             enabledBefore = enabled()
-            if (enabledBefore && unavailable) failure("当前 QQ 版本未找到红包聊天气泡入口")
+            if (enabledBefore && unavailable && !ModuleConfig.getBoolean(API_RECEIVE, false)) failure("当前 QQ 版本未找到红包聊天气泡入口")
             sinceSeconds = System.currentTimeMillis() / 1000 + 1
             pending.clear()
             handler.removeCallbacks(drainTask)
@@ -107,25 +111,23 @@ object AutoRedPacket : BaseSwitchHookItem() {
 
     override fun onHook() {
         val method = ReflectUtils.hostClassLoader?.let(RepeatMsg::getBubbleBindMethod)
-        if (method == null) {
-            unavailable = true
-            LogUtils.e(TAG, "当前 QQ 未找到红包聊天气泡绑定入口")
-            if (enabled()) failure("当前 QQ 版本未找到红包聊天气泡入口")
-            return
-        }
         sinceSeconds = System.currentTimeMillis() / 1000 + 1
         enabledBefore = enabled()
-        try {
-            method.hookAfter(this) { param ->
-                val vb = param.thisObject ?: return@hookAfter
-                handler.post { safe { bind(vb) } }
-            }
-        } catch (error: Throwable) {
+        if (method == null) {
             unavailable = true
-            failure("聊天气泡 Hook 安装失败：${error.javaClass.simpleName}")
-            return
+            if (enabled() && !ModuleConfig.getBoolean(API_RECEIVE, false)) failure("当前 QQ 未找到红包聊天气泡入口")
+        } else {
+            try {
+                method.hookAfter(this) { param ->
+                    val vb = param.thisObject ?: return@hookAfter
+                    handler.post { safe { bind(vb) } }
+                }
+            } catch (error: Throwable) {
+                unavailable = true
+                if (!ModuleConfig.getBoolean(API_RECEIVE, false)) failure("聊天气泡 Hook 安装失败：${error.javaClass.simpleName}")
+            }
         }
-        status("聊天气泡 Hook 已安装，等待新红包")
+        if (!unavailable) status("聊天气泡 Hook 已安装，等待新红包")
         try {
             OnReceiveMsg.registerListener { message ->
                 val record = message as? MsgRecord ?: return@registerListener
@@ -186,6 +188,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
     }
 
     private fun kind(wallet: WalletElement, root: ViewGroup? = null): RedPacketRules.Kind {
+        if (ModuleConfig.getBoolean(API_RECEIVE, false)) return RedPacketRules.apiKind(wallet.msgType)
         val labels = ArrayList<String>()
         listOf(wallet.receiver, wallet.sender).forEach { aio ->
             if (aio != null) labels.addAll(listOfNotNull(aio.title, aio.subTitle, aio.content, aio.notice))
@@ -203,7 +206,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         bindings[root] = key
         val existing = active?.takeIf { it.key == key } ?: pending.firstOrNull { it.key == key }
         if (existing != null && existing.record.msgId == record.msgId) {
-            if (!existing.bubbleTapSent) {
+            if (!existing.apiMode && !existing.bubbleTapSent) {
                 existing.kind = kind(wallet, root)
                 if (!allowed(record, existing.kind)) {
                     pending.remove(existing)
@@ -226,7 +229,8 @@ object AutoRedPacket : BaseSwitchHookItem() {
     }
 
     private fun receive(record: MsgRecord, receivedAt: Long) {
-        if (!ModuleConfig.getBoolean(AUTO_JUMP, false) && !ModuleConfig.getBoolean(BACKGROUND_JUMP, false)) return
+        if (!ModuleConfig.getBoolean(API_RECEIVE, false) && !ModuleConfig.getBoolean(AUTO_JUMP, false) &&
+            !ModuleConfig.getBoolean(BACKGROUND_JUMP, false)) return
         val account = QQCurrentEnv.getCurrentUin().orEmpty()
         val wallet = wallet(record) ?: return
         if (!eligible(record, wallet, account)) return
@@ -271,6 +275,10 @@ object AutoRedPacket : BaseSwitchHookItem() {
         active = a
         val context = HostInfo.getHostContext()
         if (context == null) { finish(a, "QQ 上下文未就绪，已取消本次领取"); return }
+        if (a.apiMode) {
+            startApiReceive(a, context)
+            return
+        }
         val blocked = deviceBlockReason(context)
         if (blocked != null) { finish(a, blocked); return }
         a.waitingForChat = true
@@ -281,6 +289,45 @@ object AutoRedPacket : BaseSwitchHookItem() {
         a.settleUntil = now + if (foregroundActivity() != null) 150 else 0
         status(if (root == null) "等待聊天视图或准备跳转" else "已匹配消息，等待红包气泡就绪")
         handler.post(pollTask)
+    }
+
+    private fun apiMayContinue(a: Attempt): Boolean = active === a && a.apiMode &&
+        ModuleConfig.getBoolean(API_RECEIVE, false) && a.account == QQCurrentEnv.getCurrentUin() &&
+        allowed(a.record, a.kind) && SystemClock.uptimeMillis() < a.deadline
+
+    private fun startApiReceive(a: Attempt, context: Context) {
+        if (HostInfo.versionCode != 17430L || HostInfo.versionName != "9.5.0") {
+            finish(a, "QQ 接口仅核实 9.5.0/17430，当前版本已停用接口调用，请重新适配")
+            return
+        }
+        a.deadline = SystemClock.uptimeMillis() + 20_000
+        val wallet = wallet(a.record)
+        if (wallet == null || !eligible(a.record, wallet, a.account)) { finish(a, "接口领取前红包状态已变化"); return }
+        try {
+            a.apiFlow = QqRedPacketApi.create(context, a.record, wallet, a.account,
+                { apiMayContinue(a) }) { result ->
+                if (!apiMayContinue(a)) return@create
+                a.apiResult = result
+                handler.removeCallbacks(pollTask)
+                handler.post(pollTask)
+            }
+            status("QQ 接口领取：预领取及后台钱包请求处理中")
+            a.apiFlow?.start()
+            if (active === a) {
+                handler.removeCallbacks(pollTask)
+                handler.post(pollTask)
+            }
+        } catch (error: Throwable) {
+            finish(a, "QQ 接口适配或请求初始化失败（${error.javaClass.simpleName}），未回退到界面点击")
+        }
+    }
+
+    private fun sendReply(a: Attempt) {
+        if (!ModuleConfig.getBoolean(REPLY_ENABLE, false) || a.account != QQCurrentEnv.getCurrentUin()) return
+        val text = ModuleConfig.getString(REPLY, "").trim()
+        if (text.isEmpty()) return
+        val contact = contact(a.record) ?: return
+        runCatching { MsgTool.sendMsg(contact, text) }.onFailure { failure("红包已领取，自动回复发送失败") }
     }
 
     private fun matchingRoot(a: Attempt): ViewGroup? {
@@ -476,6 +523,23 @@ object AutoRedPacket : BaseSwitchHookItem() {
         val a = active ?: return
         if (!allowed(a.record, a.kind) || a.account != QQCurrentEnv.getCurrentUin()) { finish(a, null); return }
         val now = SystemClock.uptimeMillis()
+        if (a.apiMode) {
+            if (!ModuleConfig.getBoolean(API_RECEIVE, false)) { finish(a, "接口领取已关闭"); return }
+            when (val result = a.apiResult) {
+                is QqRedPacketFlow.Result.Success -> {
+                    status("QQ 钱包回调确认本人领取成功")
+                    finish(a, null)
+                    sendReply(a)
+                    return
+                }
+                is QqRedPacketFlow.Result.Failure -> { finish(a, result.message); return }
+                null -> Unit
+            }
+            if (now >= a.deadline) { finish(a, "QQ 接口请求超时，结果未确认，不自动重试或回退点击"); return }
+            handler.removeCallbacks(pollTask)
+            handler.postDelayed(pollTask, 200)
+            return
+        }
         val context = HostInfo.getHostContext()
         if (context == null) { finish(a, "QQ 上下文未就绪，已停止自动领取"); return }
         val blocked = deviceBlockReason(context)
@@ -613,11 +677,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
                     if (w.billNo != a.bill || !RedPacketRules.confirmed(w.grabbedAmount, w.grapUin, a.account.toLongOrNull() ?: 0)) return@post
                     status("已回查确认本人领取成功")
                     finish(a, null)
-                    if (ModuleConfig.getBoolean(REPLY_ENABLE, false)) {
-                        val text = ModuleConfig.getString(REPLY, "").trim()
-                        if (text.isNotEmpty()) runCatching { MsgTool.sendMsg(contact, text) }
-                            .onFailure { failure("红包已领取，自动回复发送失败") }
-                    }
+                    sendReply(a)
                 }
             })
         } catch (_: Throwable) {
@@ -629,6 +689,8 @@ object AutoRedPacket : BaseSwitchHookItem() {
     private fun finish(a: Attempt, message: String?) {
         if (active !== a) return
         active = null
+        a.apiFlow?.cancel()
+        a.apiFlow = null
         a.releaseTouch?.let { handler.removeCallbacks(it) }
         a.releaseTouch = null
         val cancelTouch = a.cancelTouch

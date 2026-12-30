@@ -51,6 +51,7 @@ internal fun RedPacketSettings() {
 @Composable
 private fun RedPacketDialog(onDismiss: () -> Unit) {
     val colors = QEdgeTheme.colors
+    var apiReceive by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.API_RECEIVE, false)) }
     var autoJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.AUTO_JUMP, false)) }
     var backgroundJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.BACKGROUND_JUMP, false)) }
     var normal by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.NORMAL, true)) }
@@ -74,11 +75,13 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
             TextButton(onClick = { lastStatus = ModuleConfig.getString(AutoRedPacket.STATUS, "尚无记录") }) {
                 Text("刷新处理状态")
             }
-            Text("处理功能开启后收到的新红包，跳转行为由下方开关控制。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。",
+            Text("处理功能开启后收到的新红包；界面模式的跳转行为由下方开关控制。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。实名验证、协议确认等需手动处理。",
                 fontSize = 12.sp, color = colors.textSecondary)
-            SettingSwitchItem("前台自动跳转", subtitle = "QQ 在前台时，收到新红包自动切换到对应会话",
+            SettingSwitchItem("QQ接口领取", subtitle = "接口模式不点红包、不跳聊天；适配 QQ 9.5.0/17430，QQ 升级后需重新确认适配情况",
+                checked = apiReceive, onCheckedChange = { apiReceive = it })
+            SettingSwitchItem("前台自动跳转", subtitle = if (apiReceive) "仅用于界面模式；QQ 在前台时，收到新红包自动切换到对应会话" else "QQ 在前台时，收到新红包自动切换到对应会话",
                 checked = autoJump, onCheckedChange = { autoJump = it })
-            SettingSwitchItem("后台尝试拉起", subtitle = "QQ 在后台时，收到新红包尝试拉起并切换会话；受系统限制，锁屏或 QQ 被结束时不保证成功",
+            SettingSwitchItem("后台尝试拉起", subtitle = if (apiReceive) "仅用于界面模式；QQ 在后台时，收到新红包尝试拉起并切换会话；受系统限制，锁屏或 QQ 被结束时不保证成功" else "QQ 在后台时，收到新红包尝试拉起并切换会话；受系统限制，锁屏或 QQ 被结束时不保证成功",
                 checked = backgroundJump, onCheckedChange = { backgroundJump = it })
             SettingSwitchItem("普通红包", checked = normal, onCheckedChange = { normal = it })
             SettingSwitchItem("专属红包", checked = exclusive, onCheckedChange = { exclusive = it })
@@ -103,6 +106,7 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
                         reply.length > 500 -> error = "自动回复内容限 500 字"
                         else -> {
                             ModuleConfig.putInt(AutoRedPacket.DELAY, milliseconds)
+                            ModuleConfig.putBoolean(AutoRedPacket.API_RECEIVE, apiReceive)
                             ModuleConfig.putBoolean(AutoRedPacket.AUTO_JUMP, autoJump)
                             ModuleConfig.putBoolean(AutoRedPacket.BACKGROUND_JUMP, backgroundJump)
                             ModuleConfig.putBoolean(AutoRedPacket.NORMAL, normal)

@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RedPacketRulesTest {
+    @Test fun apiMessageTypesUseHostUiClassification() {
+        listOf(2, 3).forEach { assertEquals(RedPacketRules.Kind.NORMAL, RedPacketRules.apiKind(it)) }
+        listOf(7, 8, 11, 12).forEach { assertEquals(RedPacketRules.Kind.EXCLUSIVE, RedPacketRules.apiKind(it)) }
+    }
+    @Test fun apiDoesNotConfuseRequestsChannelsWithMessageTypes() {
+        listOf(0, 1, 6, 9, 10, 13, 15, 16, 20, 1024, 65536).forEach {
+            assertEquals(RedPacketRules.Kind.UNSUPPORTED, RedPacketRules.apiKind(it))
+        }
+    }
     @Test fun zeroDelayHasNoArtificialQueueWait() {
         assertEquals(1000L, RedPacketRules.readyAt(1000L, 0))
     }
