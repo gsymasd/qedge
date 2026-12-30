@@ -90,6 +90,8 @@ object AutoRedPacket : BaseSwitchHookItem() {
         val dialogs = ArrayList<WeakReference<Dialog>>()
         var buttonLogged = false
         var windowLogged = false
+        var receivingController: WeakReference<Any>? = null
+        var clickedNativeButton: WeakReference<View>? = null
         var walletActivity: WeakReference<Activity>? = null
         var walletDialog: WeakReference<Dialog>? = null
     }
@@ -169,6 +171,35 @@ object AutoRedPacket : BaseSwitchHookItem() {
             }
         } catch (error: Throwable) {
             failure("领取弹窗监听安装失败：${error.javaClass.simpleName}")
+        }
+        installReceivingPageHooks()
+    }
+
+    private fun installReceivingPageHooks() {
+        if (HostInfo.versionCode != 17430L || HostInfo.versionName != "9.5.0") return
+        val loader = ReflectUtils.hostClassLoader ?: return
+        for ((name, readyMethod) in listOf(
+            "com.tenpay.sdk.activity.GrapHbActivity" to "showPreGrabView",
+            "com.tenpay.sdk.activity.GrapSpecifyHBActivity" to "showGrabUI"
+        )) {
+            try {
+                val type = loader.loadClass(name)
+                val methods = listOf(type.getDeclaredMethod("processData", org.json.JSONObject::class.java),
+                    if (readyMethod == "showPreGrabView") type.getDeclaredMethod(readyMethod, String::class.java)
+                    else type.getDeclaredMethod(readyMethod))
+                for (method in methods) method.hookAfter(this) { param ->
+                    val controller = param.thisObject ?: return@hookAfter
+                    handler.post { safe {
+                        val a = active ?: return@safe
+                        if (a.apiMode || a.waitingForChat || !a.bubbleTapSent || SystemClock.uptimeMillis() >= a.deadline) return@safe
+                        a.receivingController = WeakReference(controller)
+                        handler.removeCallbacks(pollTask)
+                        handler.post(pollTask)
+                    } }
+                }
+            } catch (error: Throwable) {
+                failure("红包图片按钮监听安装失败（${error.javaClass.simpleName}）")
+            }
         }
     }
 
@@ -318,7 +349,12 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 handler.post(pollTask)
             }
         } catch (error: Throwable) {
-            finish(a, "QQ 接口适配或请求初始化失败（${error.javaClass.simpleName}），未回退到界面点击")
+            val message = if (error is QqRedPacketApi.InitializationFailure) {
+                "QQ 接口初始化失败[${error.stage.code}]：${error.stage.description}；未回退到界面点击"
+            } else {
+                "QQ 接口请求启动失败（${error.javaClass.simpleName}），未回退到界面点击"
+            }
+            finish(a, message)
         }
     }
 
@@ -575,13 +611,16 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 a.buttonLogged && a.openAttempts == 0 -> "领取页未找到可识别的开/领取按钮，需截图和控件适配"
                 a.openAttempts > 0 -> "已尝试点击领取按钮，但未回查确认领取成功"
                 a.bubbleUpConsumed == false && !a.bubbleOpened -> "抬起事件返回未消费，等待超时仍未识别领取窗口或确认到账"
+                a.receivingController != null && !a.bubbleOpened -> "已捕获红包 Fragment，但红包编号、账号或按钮可见状态未匹配"
                 else -> "未匹配红包领取窗口，需核对当前 QQ 版本"
             }
             finish(a, reason)
             return
         }
         if (a.releaseTouch != null) return
-        val root = receivingRoot(a)
+        val controller = a.receivingController?.get()
+        val page = controller?.let { QqRedPacketPage.resolve(it, a.bill, a.account) }
+        val root = if (controller != null) page?.root else receivingRoot(a)
         if (root != null && root.hasWindowFocus()) {
             a.bubbleOpened = true
             val nodes = views(root)
@@ -589,7 +628,22 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 listOf("手慢了", "已被领完", "红包已过期", "不是发给你的", "不是你的专属", "领取失败").any(text::contains)
             }
             if (error != null) { finish(a, error.take(100)); return }
-            if (a.openAttempts < 3 && now - a.lastOpenAt >= 1500) {
+            if (page != null) {
+                when (page.state) {
+                    5, 7 -> { finish(a, "QQ 要求实名或协议确认，请在 QQ 中手动处理"); return }
+                    16 -> {
+                        val button = page.button
+                        if (a.clickedNativeButton?.get() !== button && a.openAttempts == 0 &&
+                            button.isClickable && button.hasOnClickListeners()) {
+                            a.clickedNativeButton = WeakReference(button)
+                            a.openAttempts++
+                            a.lastOpenAt = now
+                            status("已匹配目标红包及图片开按钮，调用 QQ 原生领取监听，等待到账回查")
+                            button.performClick()
+                        }
+                    }
+                }
+            } else if (a.openAttempts < 3 && now - a.lastOpenAt >= 1500) {
                 val anchor = nodes.firstOrNull { view ->
                     view.isEnabled && viewLabels(view).any(RedPacketRules::openLabel)
                 }
@@ -609,8 +663,11 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (root == null && !a.windowLogged && now >= a.deadline - 19_000) {
             a.windowLogged = true
             val page = (a.resumedActivity?.get() ?: QQCurrentEnv.getActivity())?.javaClass?.name ?: "未捕获领取 Activity"
-            status(if (a.bubbleUpConsumed == false) "抬起事件返回未消费，仍未匹配领取窗口：$page"
-                else "红包卡片短按已发送，但未匹配领取窗口：$page")
+            status(when {
+                controller != null -> "已捕获红包 Fragment，等待目标红包和图片按钮就绪"
+                a.bubbleUpConsumed == false -> "抬起事件返回未消费，仍未匹配领取窗口：$page"
+                else -> "红包卡片短按已发送，但未匹配领取窗口：$page"
+            })
         }
         if (!a.queryPending && now - a.queryStarted >= 750) query(a)
         if (active === a) {
