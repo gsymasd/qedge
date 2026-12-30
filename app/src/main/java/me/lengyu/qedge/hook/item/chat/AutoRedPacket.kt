@@ -71,6 +71,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         var jumpDeferred = false
         var bubbleOpened = false
         var bubbleTapSent = false
+        var bubbleUpConsumed: Boolean? = null
         var releaseTouch: Runnable? = null
         var cancelTouch: (() -> Unit)? = null
         var settleUntil = 0L
@@ -420,12 +421,11 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 runCatching { dispatchPacketTouch(located, MotionEvent.ACTION_CANCEL, downTime) }
                 throw error
             }
-            if (!released) {
-                finish(a, "已定位红包卡片，但短按未被接收")
-                return@safe
-            }
             if (active !== a) return@safe
-            status("红包卡片短按已发送，等待领取窗口确认")
+            a.bubbleUpConsumed = released
+            // UP 的分发返回值不等同于业务点击结果；窗口与到账状态仍需各自确认。
+            status(if (released) "红包卡片短按已发送，等待领取窗口确认"
+                else "红包卡片抬起事件返回未消费，等待领取窗口或结果回查确认")
             handler.removeCallbacks(pollTask)
             handler.post(pollTask)
         } }
@@ -510,6 +510,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
             val reason = when {
                 a.buttonLogged && a.openAttempts == 0 -> "领取页未找到可识别的开/领取按钮，需截图和控件适配"
                 a.openAttempts > 0 -> "已尝试点击领取按钮，但未回查确认领取成功"
+                a.bubbleUpConsumed == false && !a.bubbleOpened -> "抬起事件返回未消费，等待超时仍未识别领取窗口或确认到账"
                 else -> "未匹配红包领取窗口，需核对当前 QQ 版本"
             }
             finish(a, reason)
@@ -544,7 +545,8 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (root == null && !a.windowLogged && now >= a.deadline - 19_000) {
             a.windowLogged = true
             val page = (a.resumedActivity?.get() ?: QQCurrentEnv.getActivity())?.javaClass?.name ?: "未捕获领取 Activity"
-            status("红包卡片短按已发送，但未匹配领取窗口：$page")
+            status(if (a.bubbleUpConsumed == false) "抬起事件返回未消费，仍未匹配领取窗口：$page"
+                else "红包卡片短按已发送，但未匹配领取窗口：$page")
         }
         if (!a.queryPending && now - a.queryStarted >= 750) query(a)
         if (active === a) {
