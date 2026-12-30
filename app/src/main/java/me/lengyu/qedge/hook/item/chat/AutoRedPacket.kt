@@ -269,23 +269,24 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (context == null) { finish(a, "QQ 上下文未就绪，已取消本次领取"); return }
         val blocked = deviceBlockReason(context)
         if (blocked != null) { finish(a, blocked); return }
+        a.waitingForChat = true
+        a.chatDeadline = now + 10_000
+        a.deadline = a.chatDeadline
         val root = currentRoot(a)
-        if (root != null) {
-            openPacket(a, root)
-        } else {
-            a.waitingForChat = true
-            a.chatDeadline = now + 10_000
-            a.deadline = a.chatDeadline
-            a.settleUntil = now + if (foregroundActivity() != null) 150 else 0
-            status("等待聊天视图或准备跳转")
-            handler.post(pollTask)
-        }
+        if (root != null && tryOpenPacket(a, root)) return
+        a.settleUntil = now + if (foregroundActivity() != null) 150 else 0
+        status(if (root == null) "等待聊天视图或准备跳转" else "已匹配消息，等待红包气泡就绪")
+        handler.post(pollTask)
     }
 
     private fun matchingRoot(a: Attempt): ViewGroup? {
         val root = a.root?.get() ?: return null
-        val record = a.vb?.get()?.let(RepeatMsg::boundRecord) ?: return null
-        return root.takeIf { bindings[it] == a.key && record.msgId == a.record.msgId && wallet(record)?.billNo == a.bill }
+        val vb = a.vb?.get() ?: return null
+        if (RepeatMsg.boundRoot(vb) !== root || bindings[root] != a.key) return null
+        val record = RepeatMsg.boundRecord(vb) ?: return null
+        val wallet = wallet(record) ?: return null
+        return root.takeIf { record.msgId == a.record.msgId && wallet.billNo == a.bill &&
+            packetKey(a.account, record, wallet) == a.key }
     }
 
     private fun currentRoot(a: Attempt): ViewGroup? = matchingRoot(a)?.takeIf {
@@ -339,18 +340,34 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
     }
 
-    private fun openPacket(a: Attempt, root: ViewGroup) {
-        val bubble = views(root).firstOrNull { it.javaClass.simpleName.contains("BubbleLayoutCompatPress") }
-        if (bubble == null) { finish(a, "当前 QQ 未找到红包气泡控件"); return }
+    // 消息行可能先于内部气泡完成布局；只有尚未发送点击时才允许继续等待。
+    private fun tryOpenPacket(a: Attempt, root: ViewGroup): Boolean {
+        val visible = Rect()
+        val bubble = views(root).firstOrNull {
+            it.javaClass.simpleName.contains("BubbleLayoutCompatPress") && it.isEnabled &&
+                it.isAttachedToWindow && it.hasWindowFocus() && it.getGlobalVisibleRect(visible) && !visible.isEmpty
+        } ?: return false
+        val record = a.vb?.get()?.let(RepeatMsg::boundRecord) ?: return false
+        val wallet = wallet(record) ?: return false
+        val currentKind = kind(wallet, root)
+        if (!eligible(record, wallet, a.account) || !allowed(record, currentKind)) {
+            finish(a, "目标红包状态或类型已变化，已取消点击")
+            return true
+        }
+        a.kind = currentKind
         a.waitingForChat = false
         a.bubbleOpened = true
         a.deadline = SystemClock.uptimeMillis() + 20_000
         a.resumedActivity = null
         a.sourceActivity = activityOf(root.context)?.let { WeakReference(it) }
         status("已找到红包气泡，正在打开领取页")
-        if (!tapBubble(bubble)) { finish(a, "当前 QQ 红包气泡未响应短按，需核对 QQ 版本"); return }
+        if (!tapBubble(bubble)) {
+            finish(a, "当前 QQ 红包气泡未响应短按，需核对 QQ 版本")
+            return true
+        }
         handler.removeCallbacks(pollTask)
         handler.post(pollTask)
+        return true
     }
 
     private fun tapBubble(bubble: View): Boolean {
@@ -411,13 +428,24 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (blocked != null) { finish(a, blocked); return }
         if (a.waitingForChat) {
             val root = currentRoot(a)
-            if (root != null) { openPacket(a, root); return }
-            if (now >= a.chatDeadline) { finish(a, "等待目标红包超时：可能未获焦点、系统阻止拉起或 QQ 跳转不兼容"); return }
-            val bound = matchingRoot(a)
-            val foreground = foregroundActivity()
-            val waitingForFocus = bound?.isShown == true && bound.isAttachedToWindow &&
-                foreground != null && activityOf(bound.context) === foreground
-            if (!a.jumpStarted && !waitingForFocus && now >= a.settleUntil) jumpToChat(a, context)
+            if (now >= a.chatDeadline) {
+                val reason = when {
+                    root != null -> "等待超时：已匹配消息，但未找到可见且可操作的红包气泡"
+                    matchingRoot(a) != null -> "等待超时：目标消息未显示或窗口未获得焦点"
+                    else -> "等待超时：未匹配到目标红包消息绑定"
+                }
+                finish(a, reason)
+                return
+            }
+            if (root != null) {
+                if (tryOpenPacket(a, root)) return
+            } else if (!a.jumpStarted && now >= a.settleUntil) {
+                val bound = matchingRoot(a)
+                val foreground = foregroundActivity()
+                val waitingForFocus = bound?.isShown == true && bound.isAttachedToWindow &&
+                    foreground != null && activityOf(bound.context) === foreground
+                if (!waitingForFocus) jumpToChat(a, context)
+            }
             if (active === a) {
                 handler.removeCallbacks(pollTask)
                 handler.postDelayed(pollTask, 100)
