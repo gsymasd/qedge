@@ -70,6 +70,9 @@ object AutoRedPacket : BaseSwitchHookItem() {
         var jumpStarted = false
         var jumpDeferred = false
         var bubbleOpened = false
+        var bubbleTapSent = false
+        var releaseTouch: Runnable? = null
+        var cancelTouch: (() -> Unit)? = null
         var settleUntil = 0L
         var chatDeadline = 0L
         var deadline = 0L
@@ -199,7 +202,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         bindings[root] = key
         val existing = active?.takeIf { it.key == key } ?: pending.firstOrNull { it.key == key }
         if (existing != null && existing.record.msgId == record.msgId) {
-            if (!existing.bubbleOpened) {
+            if (!existing.bubbleTapSent) {
                 existing.kind = kind(wallet, root)
                 if (!allowed(record, existing.kind)) {
                     pending.remove(existing)
@@ -340,13 +343,38 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
     }
 
-    // 消息行可能先于内部气泡完成布局；只有尚未发送点击时才允许继续等待。
+    private class LocatedPacket(val root: ViewGroup, val card: View, val area: Rect, val rootX: Int, val rootY: Int)
+
+    private fun locatePacket(a: Attempt, root: ViewGroup): LocatedPacket? {
+        if (currentRoot(a) !== root || !root.isEnabled) return null
+        val rootVisible = Rect()
+        if (!root.getLocalVisibleRect(rootVisible) || rootVisible.isEmpty) return null
+        val rootLocation = IntArray(2)
+        root.getLocationOnScreen(rootLocation)
+        val cards = views(root).filter { it.javaClass.simpleName.contains("BubbleLayoutCompatPress") }
+            .filter { it.isEnabled && it.isAttachedToWindow && it.hasWindowFocus() }
+            .mapNotNull { card ->
+                val area = Rect()
+                if (!card.getLocalVisibleRect(area) || area.isEmpty) return@mapNotNull null
+                val location = IntArray(2)
+                card.getLocationOnScreen(location)
+                area.offset(location[0] - rootLocation[0], location[1] - rootLocation[1])
+                if (!area.intersect(rootVisible) || area.isEmpty) return@mapNotNull null
+                LocatedPacket(root, card, area, rootLocation[0], rootLocation[1])
+            }
+        // 同一消息中出现多个候选时，不猜测其中哪一个是红包。
+        return cards.singleOrNull()
+    }
+
+    private fun dispatchPacketTouch(target: LocatedPacket, action: Int, downTime: Long): Boolean {
+        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,
+            target.area.exactCenterX(), target.area.exactCenterY(), 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        return try { target.root.dispatchTouchEvent(event) } finally { event.recycle() }
+    }
+
     private fun tryOpenPacket(a: Attempt, root: ViewGroup): Boolean {
-        val visible = Rect()
-        val bubble = views(root).firstOrNull {
-            it.javaClass.simpleName.contains("BubbleLayoutCompatPress") && it.isEnabled &&
-                it.isAttachedToWindow && it.hasWindowFocus() && it.getGlobalVisibleRect(visible) && !visible.isEmpty
-        } ?: return false
+        val located = locatePacket(a, root) ?: return false
         val record = a.vb?.get()?.let(RepeatMsg::boundRecord) ?: return false
         val wallet = wallet(record) ?: return false
         val currentKind = kind(wallet, root)
@@ -356,28 +384,54 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
         a.kind = currentKind
         a.waitingForChat = false
-        a.bubbleOpened = true
+        a.bubbleTapSent = true
         a.deadline = SystemClock.uptimeMillis() + 20_000
         a.resumedActivity = null
         a.sourceActivity = activityOf(root.context)?.let { WeakReference(it) }
-        status("已找到红包气泡，正在打开领取页")
-        if (!tapBubble(bubble)) {
-            finish(a, "当前 QQ 红包气泡未响应短按，需核对 QQ 版本")
+        val downTime = SystemClock.uptimeMillis()
+        a.cancelTouch = { dispatchPacketTouch(located, MotionEvent.ACTION_CANCEL, downTime); Unit }
+        if (!dispatchPacketTouch(located, MotionEvent.ACTION_DOWN, downTime)) {
+            finish(a, "已定位红包卡片，但消息视图未接收触摸")
             return true
         }
-        handler.removeCallbacks(pollTask)
-        handler.post(pollTask)
+        if (active !== a) return true
+        status("已定位红包卡片，正在发送短按，等待领取窗口确认")
+        val release = Runnable { safe {
+            if (active !== a) return@safe
+            a.releaseTouch = null
+            val context = HostInfo.getHostContext()
+            val current = locatePacket(a, root)
+            val latestRecord = a.vb?.get()?.let(RepeatMsg::boundRecord)
+            val latestWallet = latestRecord?.let(::wallet)
+            val valid = latestRecord != null && latestWallet != null &&
+                eligible(latestRecord, latestWallet, a.account) && allowed(latestRecord, kind(latestWallet, root)) &&
+                context != null && deviceBlockReason(context) == null &&
+                a.account == QQCurrentEnv.getCurrentUin() && allowed(a.record, a.kind) &&
+                current?.card === located.card && current.area == located.area &&
+                current.rootX == located.rootX && current.rootY == located.rootY
+            if (!valid) {
+                finish(a, "短按期间红包位置、消息或窗口状态变化，已取消触摸")
+                return@safe
+            }
+            a.cancelTouch = null
+            val released = try {
+                dispatchPacketTouch(located, MotionEvent.ACTION_UP, downTime)
+            } catch (error: Throwable) {
+                runCatching { dispatchPacketTouch(located, MotionEvent.ACTION_CANCEL, downTime) }
+                throw error
+            }
+            if (!released) {
+                finish(a, "已定位红包卡片，但短按未被接收")
+                return@safe
+            }
+            if (active !== a) return@safe
+            status("红包卡片短按已发送，等待领取窗口确认")
+            handler.removeCallbacks(pollTask)
+            handler.post(pollTask)
+        } }
+        a.releaseTouch = release
+        handler.postDelayed(release, 60)
         return true
-    }
-
-    private fun tapBubble(bubble: View): Boolean {
-        if (!bubble.isEnabled || !bubble.isAttachedToWindow || !bubble.hasWindowFocus()) return false
-        val visible = Rect()
-        if (!bubble.getGlobalVisibleRect(visible) || visible.isEmpty) return false
-        val label = views(bubble).filterIsInstance<TextView>().firstOrNull {
-            it.text.toString().trim() in setOf("QQ红包", "QQ 红包", "普通红包", "拼手气红包", "专属红包")
-        }
-        return tapView(bubble, label)
     }
 
     private fun tapView(target: View, anchor: View? = null): Boolean {
@@ -461,8 +515,10 @@ object AutoRedPacket : BaseSwitchHookItem() {
             finish(a, reason)
             return
         }
+        if (a.releaseTouch != null) return
         val root = receivingRoot(a)
         if (root != null && root.hasWindowFocus()) {
+            a.bubbleOpened = true
             val nodes = views(root)
             val error = nodes.filterIsInstance<TextView>().map { it.text.toString() }.firstOrNull { text ->
                 listOf("手慢了", "已被领完", "红包已过期", "不是发给你的", "不是你的专属", "领取失败").any(text::contains)
@@ -488,7 +544,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (root == null && !a.windowLogged && now >= a.deadline - 19_000) {
             a.windowLogged = true
             val page = (a.resumedActivity?.get() ?: QQCurrentEnv.getActivity())?.javaClass?.name ?: "未捕获领取 Activity"
-            status("红包气泡已打开，但未匹配领取窗口：$page")
+            status("红包卡片短按已发送，但未匹配领取窗口：$page")
         }
         if (!a.queryPending && now - a.queryStarted >= 750) query(a)
         if (active === a) {
@@ -571,6 +627,11 @@ object AutoRedPacket : BaseSwitchHookItem() {
     private fun finish(a: Attempt, message: String?) {
         if (active !== a) return
         active = null
+        a.releaseTouch?.let { handler.removeCallbacks(it) }
+        a.releaseTouch = null
+        val cancelTouch = a.cancelTouch
+        a.cancelTouch = null
+        runCatching { cancelTouch?.invoke() }
         handler.removeCallbacks(pollTask)
         runCatching { a.walletDialog?.get()?.takeIf { it.isShowing }?.dismiss() }
         runCatching { a.walletActivity?.get()?.takeUnless { it.isFinishing || it.isDestroyed }?.finish() }
