@@ -15,7 +15,7 @@ internal object RedPacketRules {
         val text = labels.joinToString("\n")
         if (listOf("口令", "语音", "接龙", "画图", "一笔画", "拼图", "答题", "成语", "视频红包", "游戏红包")
                 .any(text::contains)) return Kind.UNSUPPORTED
-        if (text.contains("专属红包")) return Kind.EXCLUSIVE
+        if (text.contains("专属红包") || text.contains("專屬紅包")) return Kind.EXCLUSIVE
         return if (labels.any { it.trim() in setOf("QQ红包", "QQ 红包", "普通红包", "拼手气红包") })
             Kind.NORMAL else Kind.UNSUPPORTED
     }
@@ -26,6 +26,9 @@ internal object RedPacketRules {
         else -> Kind.UNSUPPORTED
     }
 
+    fun excludedExclusive(messageType: Int, channel: Int): Boolean =
+        apiKind(messageType) == Kind.EXCLUSIVE || channel == 1024
+
     fun openLabel(label: String): Boolean = label.trim() in setOf(
         "开", "開", "拆", "拆开", "拆開", "拆红包", "拆紅包", "领取", "領取", "领取红包", "領取紅包", "打开红包", "打開紅包"
     )
@@ -34,14 +37,14 @@ internal object RedPacketRules {
         wallet || labels.any(::openLabel) && labels.any { it.contains("红包") || it.contains("紅包") }
 
     fun allowed(
-        kind: Kind, normal: Boolean, exclusive: Boolean,
+        kind: Kind, normal: Boolean,
         chatType: Int, peer: String, sender: String,
         blockedGroups: Set<String>, blockedSenders: Set<String>
     ): Boolean = chatType in 1..2 && peer.isNotBlank() && sender.isNotBlank() &&
         sender !in blockedSenders && !(chatType == 2 && peer in blockedGroups) &&
         when (kind) {
             Kind.NORMAL -> normal
-            Kind.EXCLUSIVE -> exclusive
+            Kind.EXCLUSIVE -> false
             Kind.UNSUPPORTED -> false
         }
 

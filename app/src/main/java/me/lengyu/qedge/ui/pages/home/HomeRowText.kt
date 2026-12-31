@@ -46,7 +46,7 @@ internal object HomeRowText {
     @field:RowText(title = "闪照破解", subtitle = "闪照直接查看，无需长按", card = "card_chat")
     val FLASH_PIC_BYPASS = "闪照破解"
 
-    @field:RowText(title = "自动抢红包", subtitle = "普通红包、专属红包、延迟、失败提示、自动回复、群组和发送人黑名单", card = "card_chat")
+    @field:RowText(title = "自动抢红包", subtitle = "普通红包、拼手气红包；专属、任务红包不参与；延迟、失败提示、自动回复、群组和发送人黑名单", card = "card_chat")
     val AUTO_RED_PACKET = "自动抢红包"
 
     @field:RowText(title = "表情/泡泡/视频/语音下载", subtitle = "保存至 Download/QQ/QEdge/，点击复制", card = "card_quick_actions")

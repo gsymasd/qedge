@@ -34,7 +34,7 @@ internal fun RedPacketSettings() {
     var show by remember { mutableStateOf(false) }
     SettingSwitchItem(
         title = HomeRowText.AUTO_RED_PACKET,
-        subtitle = "点击设置跳转、领取类型、延迟、回复及黑名单",
+        subtitle = "普通与拼手气红包；专属、任务红包不参与，点击设置",
         checked = enabled,
         onCheckedChange = {
             enabled = it
@@ -55,7 +55,6 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
     var autoJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.AUTO_JUMP, false)) }
     var backgroundJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.BACKGROUND_JUMP, false)) }
     var normal by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.NORMAL, true)) }
-    var exclusive by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.EXCLUSIVE, true)) }
     var failure by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.FAILURE, true)) }
     var replyEnabled by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.REPLY_ENABLE, false)) }
     var delay by remember { mutableStateOf(ModuleConfig.getInt(AutoRedPacket.DELAY, 0).toString()) }
@@ -75,7 +74,7 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
             TextButton(onClick = { lastStatus = ModuleConfig.getString(AutoRedPacket.STATUS, "尚无记录") }) {
                 Text("刷新处理状态")
             }
-            Text("处理功能开启后收到的新红包；界面模式的跳转行为由下方开关控制。专属红包由 QQ 判断领取资格；不处理口令、语音等任务红包。领取结果未确认时不回复。实名验证、协议确认等需手动处理。",
+            Text("仅处理功能开启后收到的普通红包与拼手气红包；界面模式的跳转行为由下方开关控制。专属红包不通过接口领取，也不自动跳转；不处理口令、语音等任务红包。领取结果未确认时不回复。实名验证、协议确认等需手动处理。",
                 fontSize = 12.sp, color = colors.textSecondary)
             SettingSwitchItem("QQ接口领取", subtitle = "接口模式不点红包、不跳聊天；适配 QQ 9.5.0/17430，QQ 升级后需重新确认适配情况",
                 checked = apiReceive, onCheckedChange = { apiReceive = it })
@@ -83,8 +82,7 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
                 checked = autoJump, onCheckedChange = { autoJump = it })
             SettingSwitchItem("后台尝试拉起", subtitle = if (apiReceive) "仅用于界面模式；QQ 在后台时，收到新红包尝试拉起并切换会话；受系统限制，锁屏或 QQ 被结束时不保证成功" else "QQ 在后台时，收到新红包尝试拉起并切换会话；受系统限制，锁屏或 QQ 被结束时不保证成功",
                 checked = backgroundJump, onCheckedChange = { backgroundJump = it })
-            SettingSwitchItem("普通红包", checked = normal, onCheckedChange = { normal = it })
-            SettingSwitchItem("专属红包", checked = exclusive, onCheckedChange = { exclusive = it })
+            SettingSwitchItem("普通红包／拼手气红包", checked = normal, onCheckedChange = { normal = it })
             SettingSwitchItem("失败提示", checked = failure, onCheckedChange = { failure = it })
             OutlinedTextField(delay, { delay = it }, label = { Text("延迟（毫秒，0～60000）") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -110,7 +108,6 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
                             ModuleConfig.putBoolean(AutoRedPacket.AUTO_JUMP, autoJump)
                             ModuleConfig.putBoolean(AutoRedPacket.BACKGROUND_JUMP, backgroundJump)
                             ModuleConfig.putBoolean(AutoRedPacket.NORMAL, normal)
-                            ModuleConfig.putBoolean(AutoRedPacket.EXCLUSIVE, exclusive)
                             ModuleConfig.putBoolean(AutoRedPacket.FAILURE, failure)
                             ModuleConfig.putBoolean(AutoRedPacket.REPLY_ENABLE, replyEnabled)
                             ModuleConfig.putString(AutoRedPacket.REPLY, reply.trim())

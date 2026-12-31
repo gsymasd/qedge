@@ -36,7 +36,7 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 @HookItemAnnotation(value = "自动抢红包", category = "item", tag = "自动抢红包", process = "Main",
-    desc = "普通红包、专属红包、自动跳转聊天、后台尝试拉起、延迟、回复和黑名单")
+    desc = "普通红包、拼手气红包、自动跳转聊天、后台尝试拉起、延迟、回复和黑名单")
 object AutoRedPacket : BaseSwitchHookItem() {
     const val ENABLE = "red_packet_enable"
     const val STATUS = "red_packet_last_status"
@@ -44,7 +44,6 @@ object AutoRedPacket : BaseSwitchHookItem() {
     const val AUTO_JUMP = "red_packet_auto_jump"
     const val BACKGROUND_JUMP = "red_packet_background_jump"
     const val NORMAL = "red_packet_normal"
-    const val EXCLUSIVE = "red_packet_exclusive"
     const val FAILURE = "red_packet_failure"
     const val DELAY = "red_packet_delay_ms"
     const val REPLY_ENABLE = "red_packet_reply_enable"
@@ -207,6 +206,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         "$account:${record.chatType}:${record.peerUid}:${wallet.billNo}"
 
     private fun eligible(record: MsgRecord, wallet: WalletElement, account: String): Boolean {
+        if (RedPacketRules.excludedExclusive(wallet.msgType, wallet.redChannel)) return false
         val isOn = enabled()
         if (isOn && !enabledBefore) sinceSeconds = System.currentTimeMillis() / 1000
         enabledBefore = isOn
@@ -219,13 +219,17 @@ object AutoRedPacket : BaseSwitchHookItem() {
     }
 
     private fun kind(wallet: WalletElement, root: ViewGroup? = null): RedPacketRules.Kind {
+        if (RedPacketRules.excludedExclusive(wallet.msgType, wallet.redChannel)) return RedPacketRules.Kind.EXCLUSIVE
         if (ModuleConfig.getBoolean(API_RECEIVE, false)) return RedPacketRules.apiKind(wallet.msgType)
         val labels = ArrayList<String>()
         listOf(wallet.receiver, wallet.sender).forEach { aio ->
             if (aio != null) labels.addAll(listOfNotNull(aio.title, aio.subTitle, aio.content, aio.notice))
         }
         if (root != null) views(root).filterIsInstance<TextView>().forEach { labels.add(it.text.toString()) }
-        return RedPacketRules.kind(labels)
+        val displayedKind = RedPacketRules.kind(labels)
+        if (displayedKind != RedPacketRules.Kind.NORMAL) return displayedKind
+        return if (HostInfo.versionCode == 17430L && HostInfo.versionName == "9.5.0")
+            RedPacketRules.apiKind(wallet.msgType) else displayedKind
     }
 
     private fun bind(vb: Any) {
@@ -287,7 +291,8 @@ object AutoRedPacket : BaseSwitchHookItem() {
     }
 
     private fun allowed(record: MsgRecord, kind: RedPacketRules.Kind): Boolean = enabled() && isEnable() &&
-        RedPacketRules.allowed(kind, ModuleConfig.getBoolean(NORMAL, true), ModuleConfig.getBoolean(EXCLUSIVE, true),
+        wallet(record)?.let { !RedPacketRules.excludedExclusive(it.msgType, it.redChannel) } == true &&
+        RedPacketRules.allowed(kind, ModuleConfig.getBoolean(NORMAL, true),
             record.chatType, peer(record), record.senderUin.takeIf { it > 0 }?.toString().orEmpty(),
             RedPacketRules.ids(ModuleConfig.getString(GROUPS, "")), RedPacketRules.ids(ModuleConfig.getString(SENDERS, "")))
 

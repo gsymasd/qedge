@@ -55,7 +55,8 @@ internal object QqRedPacketApi {
             stage = InitStage.CHAT_TYPE
             require(record.chatType == 1 || record.chatType == 2) { "接口模式仅适配普通私聊和群聊" }
             stage = InitStage.PACKET_TYPE
-            require(RedPacketRules.apiKind(wallet.msgType) != RedPacketRules.Kind.UNSUPPORTED) { "接口模式不处理该红包类型" }
+            require(RedPacketRules.apiKind(wallet.msgType) == RedPacketRules.Kind.NORMAL &&
+                !RedPacketRules.excludedExclusive(wallet.msgType, wallet.redChannel)) { "接口模式仅领取普通和拼手气红包" }
             stage = InitStage.CLASS_LOADER
             val loader = requireNotNull(ReflectUtils.hostClassLoader)
             fun cls(name: String) = loader.loadClass(name)
@@ -63,13 +64,15 @@ internal object QqRedPacketApi {
             val authkey = wallet.authkey
             val sender = record.senderUin.toString()
             val channel = wallet.redChannel
+            val messageType = wallet.msgType
             val msgId = record.msgId
             val peerUid = record.peerUid
             val peerUin = record.peerUin
             val chatType = record.chatType
             fun sameMessage() = record.msgId == msgId && record.peerUid == peerUid && record.peerUin == peerUin &&
                 record.chatType == chatType && record.senderUin.toString() == sender && wallet.billNo == bill &&
-                wallet.authkey == authkey && wallet.redChannel == channel
+                wallet.authkey == authkey && wallet.redChannel == channel && wallet.msgType == messageType &&
+                !RedPacketRules.excludedExclusive(wallet.msgType, wallet.redChannel)
             stage = InitStage.MESSAGE_MODEL
             val model = cls("mw3.f").getConstructor(MsgRecord::class.java, WalletElement::class.java).newInstance(record, wallet)
             stage = InitStage.MESSAGE_MAPPER

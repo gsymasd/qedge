@@ -12,7 +12,6 @@ internal object QqRedPacketPage {
             if (!HostInfo.isQQ || HostInfo.versionCode != 17430L || HostInfo.versionName != "9.5.0") return null
             val billField = when (controller.javaClass.name) {
                 "com.tenpay.sdk.activity.GrapHbActivity" -> "mListId"
-                "com.tenpay.sdk.activity.GrapSpecifyHBActivity" -> "mListid"
                 else -> return null
             }
             fun field(name: String): Any? {

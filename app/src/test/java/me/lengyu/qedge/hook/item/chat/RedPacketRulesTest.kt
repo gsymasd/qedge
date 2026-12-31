@@ -105,13 +105,29 @@ class RedPacketRulesTest {
     }
     @Test fun unknownIsNotNormal() { assertEquals(RedPacketRules.Kind.UNSUPPORTED, RedPacketRules.kind(listOf("未知类型"))) }
     private fun allowed(kind: RedPacketRules.Kind = RedPacketRules.Kind.NORMAL, normal: Boolean = true,
-                        exclusive: Boolean = true, type: Int = 2, groups: Set<String> = emptySet(),
+                        type: Int = 2, groups: Set<String> = emptySet(),
                         users: Set<String> = emptySet()) =
-        RedPacketRules.allowed(kind, normal, exclusive, type, "12345", "23456", groups, users)
+        RedPacketRules.allowed(kind, normal, type, "12345", "23456", groups, users)
     @Test fun normalToggle() { assertTrue(allowed()); assertFalse(allowed(normal = false)) }
-    @Test fun exclusiveToggle() {
-        assertTrue(allowed(kind = RedPacketRules.Kind.EXCLUSIVE, normal = false))
-        assertFalse(allowed(kind = RedPacketRules.Kind.EXCLUSIVE, exclusive = false))
+    @Test fun exclusivePacketsAreAlwaysRejected() {
+        assertFalse(allowed(kind = RedPacketRules.Kind.EXCLUSIVE, normal = true))
+        assertFalse(allowed(kind = RedPacketRules.Kind.EXCLUSIVE, normal = false))
+    }
+    @Test fun exclusiveMessageTypesAndChannelAreExcluded() {
+        listOf(7, 8, 11, 12).forEach { assertTrue(RedPacketRules.excludedExclusive(it, 1)) }
+        listOf(2, 3).forEach {
+            assertFalse(RedPacketRules.excludedExclusive(it, 1))
+            assertTrue(RedPacketRules.excludedExclusive(it, 1024))
+        }
+    }
+    @Test fun normalAndLuckyBothUseNormalPolicy() {
+        listOf(2, 3).forEach {
+            assertTrue(allowed(kind = RedPacketRules.apiKind(it)))
+            assertFalse(allowed(kind = RedPacketRules.apiKind(it), normal = false))
+        }
+    }
+    @Test fun traditionalExclusiveLabelIsAlsoExcluded() {
+        assertFalse(allowed(kind = RedPacketRules.kind(listOf("QQ红包", "專屬紅包"))))
     }
     @Test fun unsupportedType() {
         assertFalse(allowed(kind = RedPacketRules.Kind.UNSUPPORTED))
@@ -128,8 +144,8 @@ class RedPacketRulesTest {
         assertTrue(allowed(users = setOf("234567")))
     }
     @Test fun rejectUnknownIds() {
-        assertFalse(RedPacketRules.allowed(RedPacketRules.Kind.NORMAL, true, true, 2, "", "23456", emptySet(), emptySet()))
-        assertFalse(RedPacketRules.allowed(RedPacketRules.Kind.NORMAL, true, true, 2, "12345", "", emptySet(), emptySet()))
+        assertFalse(RedPacketRules.allowed(RedPacketRules.Kind.NORMAL, true, 2, "", "23456", emptySet(), emptySet()))
+        assertFalse(RedPacketRules.allowed(RedPacketRules.Kind.NORMAL, true, 2, "12345", "", emptySet(), emptySet()))
     }
     @Test fun oldMessagesExcluded() {
         assertFalse(RedPacketRules.fresh(99, 100, 110))
