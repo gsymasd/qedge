@@ -19,7 +19,6 @@ internal object QqRedPacketApi {
     private const val PREFIX = "com.tencent.trpcprotocol.qqhb.access.mobile_hb_cgi.MobileHbCgiPB$"
 
     internal enum class InitStage(val code: String, val description: String) {
-        VERSION("A01", "QQ 版本或宿主不匹配"),
         CHAT_TYPE("A02", "会话类型未适配"),
         PACKET_TYPE("A03", "红包类型未适配"),
         CLASS_LOADER("A04", "QQ 类加载器不可用"),
@@ -47,11 +46,9 @@ internal object QqRedPacketApi {
 
     fun create(context: Context, record: MsgRecord, wallet: WalletElement, account: String,
                mayContinue: () -> Boolean, onResult: (QqRedPacketFlow.Result) -> Unit): QqRedPacketFlow {
-        var stage = InitStage.VERSION
+        var stage = InitStage.CHAT_TYPE
         try {
-            require(HostInfo.isQQ && HostInfo.versionCode == 17430L && HostInfo.versionName == "9.5.0") {
-                "接口模式仅核实 QQ 9.5.0/17430，当前版本需重新适配"
-            }
+            require(HostInfo.isQQ) { "接口模式仅支持 QQ 宿主" }
             stage = InitStage.CHAT_TYPE
             require(record.chatType == 1 || record.chatType == 2) { "接口模式仅适配普通私聊和群聊" }
             stage = InitStage.PACKET_TYPE

@@ -175,7 +175,6 @@ object AutoRedPacket : BaseSwitchHookItem() {
     }
 
     private fun installReceivingPageHooks() {
-        if (HostInfo.versionCode != 17430L || HostInfo.versionName != "9.5.0") return
         val loader = ReflectUtils.hostClassLoader ?: return
         for ((name, readyMethod) in listOf(
             "com.tenpay.sdk.activity.GrapHbActivity" to "showPreGrabView",
@@ -228,8 +227,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (root != null) views(root).filterIsInstance<TextView>().forEach { labels.add(it.text.toString()) }
         val displayedKind = RedPacketRules.kind(labels)
         if (displayedKind != RedPacketRules.Kind.NORMAL) return displayedKind
-        return if (HostInfo.versionCode == 17430L && HostInfo.versionName == "9.5.0")
-            RedPacketRules.apiKind(wallet.msgType) else displayedKind
+        return RedPacketRules.apiKind(wallet.msgType)
     }
 
     private fun bind(vb: Any) {
@@ -332,10 +330,6 @@ object AutoRedPacket : BaseSwitchHookItem() {
         allowed(a.record, a.kind) && SystemClock.uptimeMillis() < a.deadline
 
     private fun startApiReceive(a: Attempt, context: Context) {
-        if (HostInfo.versionCode != 17430L || HostInfo.versionName != "9.5.0") {
-            finish(a, "QQ 接口仅核实 9.5.0/17430，当前版本已停用接口调用，请重新适配")
-            return
-        }
         a.deadline = SystemClock.uptimeMillis() + 20_000
         val wallet = wallet(a.record)
         if (wallet == null || !eligible(a.record, wallet, a.account)) { finish(a, "接口领取前红包状态已变化"); return }

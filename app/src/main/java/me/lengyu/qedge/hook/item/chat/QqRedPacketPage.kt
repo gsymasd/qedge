@@ -9,7 +9,7 @@ internal object QqRedPacketPage {
 
     fun resolve(controller: Any, bill: String, account: String): Page? {
         return try {
-            if (!HostInfo.isQQ || HostInfo.versionCode != 17430L || HostInfo.versionName != "9.5.0") return null
+            if (!HostInfo.isQQ) return null
             val billField = when (controller.javaClass.name) {
                 "com.tenpay.sdk.activity.GrapHbActivity" -> "mListId"
                 else -> return null

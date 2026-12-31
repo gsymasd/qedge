@@ -76,7 +76,7 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
             }
             Text("仅处理功能开启后收到的普通红包与拼手气红包；界面模式的跳转行为由下方开关控制。专属红包不通过接口领取，也不自动跳转；不处理口令、语音等任务红包。领取结果未确认时不回复。实名验证、协议确认等需手动处理。",
                 fontSize = 12.sp, color = colors.textSecondary)
-            SettingSwitchItem("QQ接口领取", subtitle = "接口模式不点红包、不跳聊天；适配 QQ 9.5.0/17430，QQ 升级后需重新确认适配情况",
+            SettingSwitchItem("QQ接口领取", subtitle = "接口模式不点红包、不跳聊天；按QQ钱包接口签名检测兼容性，升级后可能需要适配",
                 checked = apiReceive, onCheckedChange = { apiReceive = it })
             SettingSwitchItem("前台自动跳转", subtitle = if (apiReceive) "仅用于界面模式；QQ 在前台时，收到新红包自动切换到对应会话" else "QQ 在前台时，收到新红包自动切换到对应会话",
                 checked = autoJump, onCheckedChange = { autoJump = it })
