@@ -320,7 +320,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         a.deadline = a.chatDeadline
         val root = currentRoot(a)
         if (root != null && tryOpenPacket(a, root)) return
-        a.settleUntil = now + if (foregroundActivity() != null) 150 else 0
+        a.settleUntil = now + if (foregroundActivity() != null) 30 else 0
         status(if (root == null) "等待聊天视图或准备跳转" else "已匹配消息，等待红包气泡就绪")
         handler.post(pollTask)
     }
@@ -339,14 +339,11 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 if (!apiMayContinue(a)) return@create
                 a.apiResult = result
                 handler.removeCallbacks(pollTask)
-                handler.post(pollTask)
+                handler.post { deliverApiResult(a) }
             }
             status("QQ 接口领取：预领取及后台钱包请求处理中")
             a.apiFlow?.start()
-            if (active === a) {
-                handler.removeCallbacks(pollTask)
-                handler.post(pollTask)
-            }
+            if (active === a && a.apiResult == null) handler.postDelayed(pollTask, a.deadline - SystemClock.uptimeMillis())
         } catch (error: Throwable) {
             val message = if (error is QqRedPacketApi.InitializationFailure) {
                 "QQ 接口初始化失败[${error.stage.code}]：${error.stage.description}；未回退到界面点击"
@@ -354,6 +351,18 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 "QQ 接口请求启动失败（${error.javaClass.simpleName}），未回退到界面点击"
             }
             finish(a, message)
+        }
+    }
+
+    private fun deliverApiResult(a: Attempt) {
+        if (!apiMayContinue(a)) return
+        when (val result = a.apiResult ?: return) {
+            is QqRedPacketFlow.Result.Success -> {
+                status("QQ 钱包回调确认本人领取成功")
+                finish(a, null)
+                sendReply(a)
+            }
+            is QqRedPacketFlow.Result.Failure -> finish(a, result.message)
         }
     }
 
@@ -572,7 +581,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
             }
             if (now >= a.deadline) { finish(a, "QQ 接口请求超时，结果未确认，不自动重试或回退点击"); return }
             handler.removeCallbacks(pollTask)
-            handler.postDelayed(pollTask, 200)
+            handler.postDelayed(pollTask, a.deadline - now)
             return
         }
         val context = HostInfo.getHostContext()
@@ -601,7 +610,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
             }
             if (active === a) {
                 handler.removeCallbacks(pollTask)
-                handler.postDelayed(pollTask, 100)
+                handler.postDelayed(pollTask, 20)
             }
             return
         }
@@ -642,7 +651,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
                         }
                     }
                 }
-            } else if (a.openAttempts < 3 && now - a.lastOpenAt >= 1500) {
+            } else if (a.openAttempts < 3 && now - a.lastOpenAt >= 500) {
                 val anchor = nodes.firstOrNull { view ->
                     view.isEnabled && viewLabels(view).any(RedPacketRules::openLabel)
                 }
@@ -671,7 +680,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (!a.queryPending && now - a.queryStarted >= 750) query(a)
         if (active === a) {
             handler.removeCallbacks(pollTask)
-            handler.postDelayed(pollTask, if (a.openAttempts == 0) 100 else 350)
+            handler.postDelayed(pollTask, if (a.openAttempts == 0) 40 else 100)
         }
     }
 
