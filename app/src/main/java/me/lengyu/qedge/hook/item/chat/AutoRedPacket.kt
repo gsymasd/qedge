@@ -40,6 +40,7 @@ import java.util.WeakHashMap
 object AutoRedPacket : BaseSwitchHookItem() {
     const val ENABLE = "red_packet_enable"
     const val STATUS = "red_packet_last_status"
+    const val HISTORY = "red_packet_status_history"
     const val API_RECEIVE = "red_packet_api_receive"
     const val AUTO_JUMP = "red_packet_auto_jump"
     const val BACKGROUND_JUMP = "red_packet_background_jump"
@@ -770,7 +771,15 @@ object AutoRedPacket : BaseSwitchHookItem() {
 
     private fun status(message: String) {
         ModuleConfig.putString(STATUS, message)
+        val safeMessage = message.replace(Regex("\\b\\d{5,20}\\b"), "[数字已隐藏]")
+            .replace(Regex("(?i)(authkey|token|authorization|cookie)(\\s*[:=]\\s*)[^\\s,;]+"), "[凭据已隐藏]")
+            .take(240)
+        val history = ModuleConfig.getString(HISTORY, "").lineSequence().filter { it.isNotBlank() }
+            .toList().takeLast(99) + "${System.currentTimeMillis()}\t$safeMessage"
+        ModuleConfig.putString(HISTORY, history.joinToString("\n").takeLast(12_000))
     }
+
+    @JvmStatic fun exportHistory(): String = ModuleConfig.getString(HISTORY, "无领取日志记录")
 
     private fun failure(message: String) {
         status(message)

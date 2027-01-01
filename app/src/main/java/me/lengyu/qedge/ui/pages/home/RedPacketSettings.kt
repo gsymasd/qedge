@@ -13,6 +13,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import me.lengyu.qedge.ui.components.dialogs.GlassDialog
 import me.lengyu.qedge.ui.components.dialogs.glassDialogSurface
 import me.lengyu.qedge.ui.core.theme.QEdgeTheme
 import me.lengyu.qedge.utils.ModuleConfig
+import android.content.Intent
 
 @Composable
 internal fun RedPacketSettings() {
@@ -51,6 +53,7 @@ internal fun RedPacketSettings() {
 @Composable
 private fun RedPacketDialog(onDismiss: () -> Unit) {
     val colors = QEdgeTheme.colors
+    val context = LocalContext.current
     var apiReceive by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.API_RECEIVE, false)) }
     var autoJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.AUTO_JUMP, false)) }
     var backgroundJump by remember { mutableStateOf(ModuleConfig.getBoolean(AutoRedPacket.BACKGROUND_JUMP, false)) }
@@ -71,8 +74,18 @@ private fun RedPacketDialog(onDismiss: () -> Unit) {
         ) {
             Text("自动抢红包设置", fontSize = 18.sp, color = colors.textPrimary)
             Text("最近处理状态：$lastStatus", fontSize = 12.sp, color = colors.textSecondary)
-            TextButton(onClick = { lastStatus = ModuleConfig.getString(AutoRedPacket.STATUS, "尚无记录") }) {
-                Text("刷新处理状态")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { lastStatus = ModuleConfig.getString(AutoRedPacket.STATUS, "尚无记录") }) {
+                    Text("刷新处理状态")
+                }
+                TextButton(onClick = {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "QEdge 红包领取日志")
+                        putExtra(Intent.EXTRA_TEXT, AutoRedPacket.exportHistory())
+                    }
+                    context.startActivity(Intent.createChooser(intent, "导出红包领取日志"))
+                }) { Text("导出领取日志") }
             }
             Text("仅处理功能开启后收到的普通红包与拼手气红包；界面模式的跳转行为由下方开关控制。专属红包不通过接口领取，也不自动跳转；不处理口令、语音等任务红包。领取结果未确认时不回复。实名验证、协议确认等需手动处理。",
                 fontSize = 12.sp, color = colors.textSecondary)
