@@ -50,7 +50,7 @@ internal class QqRedPacketFlow(
         synchronized(lock) {
             if (phase != Phase.PRE_PENDING) return
             phase = Phase.PRE_RESULT
-            onStage("预领取回调", (System.nanoTime() / 1_000_000L) - phaseStartedAt)
+            onStage("预领取响应 state=${result.state}", (System.nanoTime() / 1_000_000L) - phaseStartedAt)
             if (!active(Phase.PRE_RESULT)) return
             if (result.state != 16 || result.token.isBlank()) {
                 finish(Result.Failure("暂时无法领取红包"))
@@ -72,7 +72,7 @@ internal class QqRedPacketFlow(
         synchronized(lock) {
             if (phase != Phase.GRAB_PENDING) return
             phase = Phase.GRAB_RESULT
-            onStage("最终领取回调", (System.nanoTime() / 1_000_000L) - phaseStartedAt)
+            onStage("最终领取响应 code=${result.code} state=${result.state}", (System.nanoTime() / 1_000_000L) - phaseStartedAt)
             if (!active(Phase.GRAB_RESULT)) return
             finish(
                 if (result.code == 0 && result.state == 0 && result.amount > 0) {

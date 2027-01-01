@@ -283,9 +283,11 @@ object AutoRedPacket : BaseSwitchHookItem() {
         }
         if (pending.size >= 32) { status("红包处理队列已满，本次未入队"); return }
         if (!ledger.add(packetKey(account, record, wallet), SystemClock.uptimeMillis())) return
+        val configuredDelay = ModuleConfig.getInt(DELAY, 0).coerceIn(0, RedPacketRules.MAX_DELAY_MS)
         pending.add(Attempt(packetKey(account, record, wallet), account, record, wallet.billNo, kind,
-            RedPacketRules.readyAt(receivedAt, ModuleConfig.getInt(DELAY, 0)),
+            RedPacketRules.readyAt(receivedAt, configuredDelay),
             root?.let { WeakReference(it) }, vb?.let { WeakReference(it) }))
+        status("红包入队：模式=${if (ModuleConfig.getBoolean(API_RECEIVE, false)) "接口" else "界面"}，类型=$kind，设置延迟=${configuredDelay}ms")
         drain()
     }
 
@@ -336,7 +338,10 @@ object AutoRedPacket : BaseSwitchHookItem() {
         if (wallet == null || !eligible(a.record, wallet, a.account)) { finish(a, "接口领取前红包状态已变化"); return }
         try {
             val setupStartedAt = System.nanoTime()
-            status("QQ 接口启动：复核红包并构建请求")
+            val configuredDelay = ModuleConfig.getInt(DELAY, 0).coerceIn(0, RedPacketRules.MAX_DELAY_MS)
+            val receivedElapsed = (SystemClock.uptimeMillis() - (a.readyAt - configuredDelay)).coerceAtLeast(0)
+            val delayOverrun = (SystemClock.uptimeMillis() - a.readyAt).coerceAtLeast(0)
+            status("QQ 接口启动：类型=${a.kind}，设置延迟=${configuredDelay}ms，收包至接口启动=${receivedElapsed}ms，到期后排队=${delayOverrun}ms；复核红包并构建请求")
             a.apiFlow = QqRedPacketApi.create(context, a.record, wallet, a.account,
                 { apiMayContinue(a) }, { result ->
                 if (!apiMayContinue(a)) return@create
@@ -344,7 +349,7 @@ object AutoRedPacket : BaseSwitchHookItem() {
                 handler.removeCallbacks(pollTask)
                 handler.post { deliverApiResult(a) }
             }, onStage = { stage, elapsed -> status("QQ 接口阶段：$stage ${elapsed}ms") })
-            status("QQ 接口请求构建完成 ${((System.nanoTime() - setupStartedAt) / 1_000_000L)}ms；开始预领取")
+            status("QQ 接口请求构建完成，耗时=${((System.nanoTime() - setupStartedAt) / 1_000_000L)}ms；开始预领取")
             a.apiFlow?.start()
             if (active === a && a.apiResult == null) handler.postDelayed(pollTask, a.deadline - SystemClock.uptimeMillis())
         } catch (error: Throwable) {
