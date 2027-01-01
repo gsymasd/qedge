@@ -14,8 +14,13 @@ import me.lengyu.qedge.utils.qq.QQCurrentEnv
 import org.json.JSONObject
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
+import java.util.concurrent.Executors
 
 internal object QqRedPacketApi {
+    private val responseExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "QEdge-RedPacket-Response").apply { isDaemon = true }
+    }
+
     private const val PREFIX = "com.tencent.trpcprotocol.qqhb.access.mobile_hb_cgi.MobileHbCgiPB$"
 
     internal enum class InitStage(val code: String, val description: String) {
@@ -155,7 +160,9 @@ internal object QqRedPacketApi {
                             "equals" -> proxy === args?.getOrNull(0)
                             "onSuccess" -> {
                                 val response = args?.getOrNull(0)
-                                main.post {
+                                val callbackReceivedAt = System.nanoTime()
+                                onStage("预领取QQ回调到达", 0)
+                                responseExecutor.execute {
                                     if (mayContinue()) {
                                         val result = runCatching {
                                             require(rspClass.isInstance(response))
@@ -165,12 +172,17 @@ internal object QqRedPacketApi {
                                                 (getPb(detail, "channel") as Number).toInt() == channel)
                                             QqRedPacketFlow.PreResult((getPb(rsp, "state") as Number).toInt(), getPb(rsp, "pre_grap_token").toString())
                                         }.getOrDefault(QqRedPacketFlow.PreResult(-1, ""))
-                                        callback(result)
+                                        onStage("预领取后台解析", (System.nanoTime() - callbackReceivedAt) / 1_000_000L)
+                                        main.post { if (mayContinue()) callback(result) }
                                     }
                                 }
                                 null
                             }
-                            "onFail" -> { main.post { if (mayContinue()) callback(QqRedPacketFlow.PreResult(-1, "")) }; null }
+                            "onFail" -> {
+                                onStage("预领取QQ失败回调到达", 0)
+                                responseExecutor.execute { main.post { if (mayContinue()) callback(QqRedPacketFlow.PreResult(-1, "")) } }
+                                null
+                            }
                             else -> null
                         }
                     }
@@ -185,12 +197,19 @@ internal object QqRedPacketApi {
                     // 协议状态由 QQ 钱包服务读取；主进程的本地偏好值不作为额外拦截条件。
                     val body = JSONObject(data.toString()).put("pre_grap_token", token)
                     val params = Bundle().apply { putString("extra_data", body.toString()); putString("callbackSn", "0") }
-                    val receiver = object : ResultReceiver(main) {
+                    val receiver = object : ResultReceiver(null) {
                         override fun onReceiveResult(code: Int, result: Bundle?) {
-                            if (code == 99998 || code == 99999 || !mayContinue()) return
-                            callback(QqRedPacketFlow.GrabResult(code,
-                                result?.getString("state")?.toIntOrNull() ?: -1,
-                                result?.getString("amount")?.toLongOrNull() ?: 0L))
+                            if (code == 99998 || code == 99999) return
+                            val callbackReceivedAt = System.nanoTime()
+                            onStage("最终领取QQ回调到达 code=$code", 0)
+                            responseExecutor.execute {
+                                if (!mayContinue()) return@execute
+                                val parsed = QqRedPacketFlow.GrabResult(code,
+                                    result?.getString("state")?.toIntOrNull() ?: -1,
+                                    result?.getString("amount")?.toLongOrNull() ?: 0L)
+                                onStage("最终领取后台解析", (System.nanoTime() - callbackReceivedAt) / 1_000_000L)
+                                main.post { if (mayContinue()) callback(parsed) }
+                            }
                         }
                     }
                     val parcel = Parcel.obtain()
