@@ -45,7 +45,8 @@ internal object QqRedPacketApi {
         IllegalArgumentException("QQ 接口初始化失败[${stage.code}]：${stage.description}", cause)
 
     fun create(context: Context, record: MsgRecord, wallet: WalletElement, account: String,
-               mayContinue: () -> Boolean, onResult: (QqRedPacketFlow.Result) -> Unit): QqRedPacketFlow {
+               mayContinue: () -> Boolean, onResult: (QqRedPacketFlow.Result) -> Unit,
+               onStage: (String, Long) -> Unit = { _, _ -> }): QqRedPacketFlow {
         var stage = InitStage.CHAT_TYPE
         try {
             require(HostInfo.isQQ) { "接口模式仅支持 QQ 宿主" }
@@ -207,7 +208,7 @@ internal object QqRedPacketApi {
                     check(launch.invoke(null, context, bundle) == true) { "QQ 后台钱包入口未接受请求" }
                 }
             }
-            return QqRedPacketFlow(transport, mayContinue, onResult)
+            return QqRedPacketFlow(transport, mayContinue, onResult, onStage)
         } catch (error: Throwable) {
             throw InitializationFailure(stage, error)
         }

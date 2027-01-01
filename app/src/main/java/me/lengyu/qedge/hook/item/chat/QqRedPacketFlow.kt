@@ -3,7 +3,8 @@ package me.lengyu.qedge.hook.item.chat
 internal class QqRedPacketFlow(
     private val transport: Transport,
     private val mayContinue: () -> Boolean,
-    private val onResult: (Result) -> Unit
+    private val onResult: (Result) -> Unit,
+    private val onStage: (String, Long) -> Unit = { _, _ -> }
 ) {
     interface Transport {
         fun preGrab(callback: (PreResult) -> Unit)
@@ -22,12 +23,14 @@ internal class QqRedPacketFlow(
 
     private val lock = Any()
     private var phase = Phase.IDLE
+    private var phaseStartedAt = 0L
 
     // Serialize cancellation with dispatch while allowing inline callbacks to reenter.
     fun start() {
         synchronized(lock) {
             if (phase != Phase.IDLE) return
             phase = Phase.PRE_PENDING
+            phaseStartedAt = (System.nanoTime() / 1_000_000L)
             if (!active(Phase.PRE_PENDING)) return
             try {
                 transport.preGrab(::onPreResult)
@@ -47,12 +50,15 @@ internal class QqRedPacketFlow(
         synchronized(lock) {
             if (phase != Phase.PRE_PENDING) return
             phase = Phase.PRE_RESULT
+            onStage("预领取回调", (System.nanoTime() / 1_000_000L) - phaseStartedAt)
             if (!active(Phase.PRE_RESULT)) return
             if (result.state != 16 || result.token.isBlank()) {
                 finish(Result.Failure("暂时无法领取红包"))
                 return
             }
             phase = Phase.GRAB_PENDING
+            phaseStartedAt = (System.nanoTime() / 1_000_000L)
+            onStage("最终领取请求发起", 0)
             if (!active(Phase.GRAB_PENDING)) return
             try {
                 transport.grab(result.token, ::onGrabResult)
@@ -66,6 +72,7 @@ internal class QqRedPacketFlow(
         synchronized(lock) {
             if (phase != Phase.GRAB_PENDING) return
             phase = Phase.GRAB_RESULT
+            onStage("最终领取回调", (System.nanoTime() / 1_000_000L) - phaseStartedAt)
             if (!active(Phase.GRAB_RESULT)) return
             finish(
                 if (result.code == 0 && result.state == 0 && result.amount > 0) {

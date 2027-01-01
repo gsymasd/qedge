@@ -335,14 +335,16 @@ object AutoRedPacket : BaseSwitchHookItem() {
         val wallet = wallet(a.record)
         if (wallet == null || !eligible(a.record, wallet, a.account)) { finish(a, "接口领取前红包状态已变化"); return }
         try {
+            val setupStartedAt = System.nanoTime()
+            status("QQ 接口启动：复核红包并构建请求")
             a.apiFlow = QqRedPacketApi.create(context, a.record, wallet, a.account,
-                { apiMayContinue(a) }) { result ->
+                { apiMayContinue(a) }, { result ->
                 if (!apiMayContinue(a)) return@create
                 a.apiResult = result
                 handler.removeCallbacks(pollTask)
                 handler.post { deliverApiResult(a) }
-            }
-            status("QQ 接口领取：预领取及后台钱包请求处理中")
+            }, onStage = { stage, elapsed -> status("QQ 接口阶段：$stage ${elapsed}ms") })
+            status("QQ 接口请求构建完成 ${((System.nanoTime() - setupStartedAt) / 1_000_000L)}ms；开始预领取")
             a.apiFlow?.start()
             if (active === a && a.apiResult == null) handler.postDelayed(pollTask, a.deadline - SystemClock.uptimeMillis())
         } catch (error: Throwable) {
